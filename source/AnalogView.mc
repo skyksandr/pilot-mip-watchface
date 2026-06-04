@@ -1,0 +1,1092 @@
+using Toybox.WatchUi;
+using Toybox.Graphics;
+using Toybox.System;
+using Toybox.Lang;
+using Toybox.Math;
+using Toybox.Time;
+using Toybox.Time.Gregorian;
+using Toybox.Position;
+using Toybox.Weather;
+using Toybox.Application;
+using Toybox.ActivityMonitor;
+using Toybox.SensorHistory;
+using Toybox.Complications;
+
+class AnalogView extends WatchUi.WatchFace {
+
+    private var _cx as Lang.Number = 0;
+    private var _cy as Lang.Number = 0;
+    private var _radius as Lang.Number = 0;
+    private var _width as Lang.Number = 0;
+    private var _height as Lang.Number = 0;
+
+    private var _lastSecBbox as Lang.Array or Null = null;
+    private var _offscreen as Graphics.BufferedBitmap or Null = null;
+    private var _lastRenderedMin as Lang.Number = -1;
+    private var _stepsIcon as WatchUi.BitmapResource or Null = null;
+    private var _weekdayFont as Graphics.VectorFont or Null = null;
+    private var _brandFont as Graphics.FontType or Null = null;
+    private var _cachedSunDay as Lang.Number = -1;
+    private var _cachedSunriseHour as Lang.Float = 6.0;
+    private var _cachedSunsetHour as Lang.Float = 20.0;
+    private var _cachedSunValid as Lang.Boolean = false;
+
+    private const SECOND_LEN_RATIO = 0.88;
+    private const SECOND_TAIL = 22;
+    private const PIVOT_R = 11;
+    private const PIVOT_INNER_R = 4;
+    private const HAND_BASE_INSET = 4;
+    private const CUTOUT_GAP = 5;
+    private const TICK_OUTER_INSET = 0;
+    private const TICK_TRACK_WIDTH = 10;
+    private const HOUR_TRI_BASE = 8;
+    private const DAY_BG_COLOR = 0x005555;
+    private const NIGHT_BG_COLOR = 0x000000;
+    private const ALT_MARKER_COLOR = 0xFF8800;
+    private const STEPS_ARC_R = 100;
+    private const STEPS_NUM_DASHES = 11;
+    private const STEPS_DASH_RATIO = 0.65;
+    private const STEPS_PEN_DONE = 6;
+    private const STEPS_PEN_TODO = 4;
+    private const STEPS_COLOR_DONE = 0xFF4444;
+    private const STEPS_COLOR_TODO = 0x550000;
+
+    function initialize() {
+        WatchFace.initialize();
+    }
+
+    function onLayout(dc as Graphics.Dc) as Void {
+        _width = dc.getWidth();
+        _height = dc.getHeight();
+        _cx = _width / 2;
+        _cy = _height / 2;
+        _radius = (_cx < _cy ? _cx : _cy);
+
+        var ref = Graphics.createBufferedBitmap({
+            :width => _width,
+            :height => _height
+        });
+        if (ref != null) {
+            _offscreen = ref.get();
+        }
+
+        _stepsIcon = WatchUi.loadResource(Rez.Drawables.StepsIcon);
+
+        _weekdayFont = loadVectorFontOrNull("RobotoCondensedRegular", 22);
+        _brandFont = loadVectorFontOrNull("VeneerLight", 7);
+        if (_brandFont == null) { _brandFont = Graphics.FONT_XTINY; }
+    }
+
+    private function loadVectorFontOrNull(face as Lang.String, size as Lang.Number) as Graphics.VectorFont or Null {
+        try {
+            return Graphics.getVectorFont({:face => face, :size => size});
+        } catch (e) {
+            return null;
+        }
+    }
+
+    function onShow() as Void {}
+    function onHide() as Void {}
+
+    function invalidateBuffer() as Void {
+        _lastRenderedMin = -1;
+    }
+
+    function onEnterSleep() as Void {
+        _lastSecBbox = null;
+        WatchUi.requestUpdate();
+    }
+
+    function onExitSleep() as Void {
+        _lastSecBbox = null;
+        WatchUi.requestUpdate();
+    }
+
+    function onUpdate(dc as Graphics.Dc) as Void {
+        var clockTime = System.getClockTime();
+        var info = Gregorian.info(Time.now(), Time.FORMAT_MEDIUM);
+
+        dc.clearClip();
+
+        if (_offscreen != null) {
+            if (_lastRenderedMin != clockTime.min) {
+                renderFace(_offscreen.getDc(), clockTime, info);
+                _lastRenderedMin = clockTime.min;
+            }
+            dc.drawBitmap(0, 0, _offscreen);
+        } else {
+            renderFace(dc, clockTime, info);
+        }
+
+        drawSecond(dc, clockTime.sec);
+        _lastSecBbox = secondHandBbox(clockTime.sec);
+        drawCenterCap(dc);
+    }
+
+    function onPartialUpdate(dc as Graphics.Dc) as Void {
+        if (_offscreen == null) {
+            return;
+        }
+        var clockTime = System.getClockTime();
+        var sec = clockTime.sec;
+
+        var newBbox = secondHandBbox(sec);
+        var clip = (_lastSecBbox != null) ? unionRect(_lastSecBbox, newBbox) : newBbox;
+        clip = clampRect(clip);
+
+        dc.setClip(clip[0], clip[1], clip[2], clip[3]);
+        dc.drawBitmap(0, 0, _offscreen);
+        drawSecond(dc, sec);
+        drawCenterCap(dc);
+        dc.clearClip();
+        _lastSecBbox = newBbox;
+    }
+
+    private function renderFace(dc as Graphics.Dc, clockTime, info as Gregorian.Info) as Void {
+        drawDayNightBackground(dc);
+        drawTicks(dc, info);
+        drawSteps(dc);
+        drawWeekdays(dc, info);
+        drawWeather(dc);
+        drawIndicators(dc);
+        drawBrand(dc);
+
+        var hourFloat = clockTime.hour + clockTime.min / 60.0;
+        var hourAngle = (hourFloat - 12.0) / 24.0 * 2.0 * Math.PI;
+        var minuteAngle = clockTime.min / 60.0 * 2.0 * Math.PI;
+
+        drawHand(dc, hourAngle, _radius * 0.55, 14, Graphics.COLOR_WHITE, Graphics.COLOR_BLACK);
+        drawHand(dc, minuteAngle, _radius * 0.82, 10, Graphics.COLOR_WHITE, Graphics.COLOR_BLACK);
+
+        drawAltTimezone(dc, clockTime);
+    }
+
+    private function drawSecond(dc as Graphics.Dc, sec as Lang.Number) as Void {
+        var angle = (sec / 60.0) * 2.0 * Math.PI;
+        var s = Math.sin(angle);
+        var c = Math.cos(angle);
+        var length = _radius * SECOND_LEN_RATIO;
+        var tail = SECOND_TAIL.toFloat();
+
+        dc.setColor(Graphics.COLOR_RED, Graphics.COLOR_TRANSPARENT);
+        dc.setPenWidth(2);
+        dc.drawLine(
+            _cx - s * tail,
+            _cy + c * tail,
+            _cx + s * length,
+            _cy - c * length
+        );
+        dc.setPenWidth(1);
+    }
+
+    private function drawCenterCap(dc as Graphics.Dc) as Void {
+        dc.setColor(Graphics.COLOR_RED, Graphics.COLOR_TRANSPARENT);
+        dc.fillCircle(_cx, _cy, PIVOT_R);
+        dc.setColor(Graphics.COLOR_BLACK, Graphics.COLOR_TRANSPARENT);
+        dc.fillCircle(_cx, _cy, PIVOT_INNER_R);
+    }
+
+    private function secondHandBbox(sec as Lang.Number) as Lang.Array {
+        var angle = (sec / 60.0) * 2.0 * Math.PI;
+        var s = Math.sin(angle);
+        var c = Math.cos(angle);
+        var length = _radius * SECOND_LEN_RATIO;
+        var tail = SECOND_TAIL.toFloat();
+
+        var x1 = _cx + s * length;
+        var y1 = _cy - c * length;
+        var x2 = _cx - s * tail;
+        var y2 = _cy + c * tail;
+
+        var pad = 6;
+        var minx = (x1 < x2 ? x1 : x2) - pad;
+        var maxx = (x1 > x2 ? x1 : x2) + pad;
+        var miny = (y1 < y2 ? y1 : y2) - pad;
+        var maxy = (y1 > y2 ? y1 : y2) + pad;
+
+        return [
+            minx.toNumber(),
+            miny.toNumber(),
+            (maxx - minx).toNumber(),
+            (maxy - miny).toNumber()
+        ];
+    }
+
+    private function unionRect(a as Lang.Array, b as Lang.Array) as Lang.Array {
+        var ax2 = a[0] + a[2];
+        var ay2 = a[1] + a[3];
+        var bx2 = b[0] + b[2];
+        var by2 = b[1] + b[3];
+        var x = a[0] < b[0] ? a[0] : b[0];
+        var y = a[1] < b[1] ? a[1] : b[1];
+        var x2 = ax2 > bx2 ? ax2 : bx2;
+        var y2 = ay2 > by2 ? ay2 : by2;
+        return [x, y, x2 - x, y2 - y];
+    }
+
+    private function clampRect(r as Lang.Array) as Lang.Array {
+        var x = r[0];
+        var y = r[1];
+        var w = r[2];
+        var h = r[3];
+        if (x < 0) { w += x; x = 0; }
+        if (y < 0) { h += y; y = 0; }
+        if (x + w > _width) { w = _width - x; }
+        if (y + h > _height) { h = _height - y; }
+        if (w < 1) { w = 1; }
+        if (h < 1) { h = 1; }
+        return [x, y, w, h];
+    }
+
+    private function drawDayNightBackground(dc as Graphics.Dc) as Void {
+        dc.setColor(NIGHT_BG_COLOR, NIGHT_BG_COLOR);
+        dc.clear();
+
+        if (!ensureSunCache()) {
+            return;
+        }
+        var sunriseHourF = _cachedSunriseHour;
+        var sunsetHourF = _cachedSunsetHour;
+
+        var srAngle = (sunriseHourF - 12.0) / 24.0 * 2.0 * Math.PI;
+        var ssAngle = (sunsetHourF - 12.0) / 24.0 * 2.0 * Math.PI;
+
+        fillDayStipple(dc, srAngle, ssAngle, DAY_BG_COLOR);
+    }
+
+    private function fillDayStipple(
+        dc as Graphics.Dc,
+        srAngle as Lang.Float,
+        ssAngle as Lang.Float,
+        color as Lang.Number
+    ) as Void {
+        dc.setColor(color, Graphics.COLOR_TRANSPARENT);
+        fillPie(dc, srAngle, 0.0);
+        fillPie(dc, 0.0, ssAngle);
+
+        dc.setColor(NIGHT_BG_COLOR, Graphics.COLOR_TRANSPARENT);
+        dc.setPenWidth(1);
+        for (var y = 0; y < _height; y += 2) {
+            dc.drawLine(0, y, _width - 1, y);
+        }
+    }
+
+    private function drawDiagonalText(
+        dc as Graphics.Dc,
+        cx as Lang.Number,
+        cy as Lang.Number,
+        font as Graphics.FontType,
+        text as Lang.String,
+        topColor as Lang.Number,
+        bottomColor as Lang.Number
+    ) as Void {
+        var w = dc.getTextWidthInPixels(text, font);
+        var h = dc.getFontHeight(font);
+        var x0 = cx - w / 2;
+        var y0 = cy - h / 2;
+
+        dc.clearClip();
+        dc.setColor(bottomColor, Graphics.COLOR_TRANSPARENT);
+        dc.drawText(cx, cy, font, text,
+            Graphics.TEXT_JUSTIFY_CENTER | Graphics.TEXT_JUSTIFY_VCENTER);
+
+        var tanA = Math.tan(30.0 * Math.PI / 180.0);
+        dc.setColor(topColor, Graphics.COLOR_TRANSPARENT);
+        for (var r = 0; r < h; r++) {
+            var xEndRel = (w / 2.0 + (h / 2.0 - r) / tanA).toNumber();
+            if (xEndRel <= 0) {
+                break;
+            }
+            if (xEndRel > w) {
+                xEndRel = w;
+            }
+            dc.setClip(x0, y0 + r, xEndRel, 1);
+            dc.drawText(cx, cy, font, text,
+                Graphics.TEXT_JUSTIFY_CENTER | Graphics.TEXT_JUSTIFY_VCENTER);
+        }
+        dc.clearClip();
+    }
+
+    private function fillPie(dc as Graphics.Dc, fromAngle as Lang.Float, toAngle as Lang.Float) as Void {
+        var span = toAngle - fromAngle;
+        while (span < 0.0) { span += 2.0 * Math.PI; }
+        if (span < 0.001) { return; }
+
+        var radius = (_radius * 1.5).toFloat();
+        var numSegments = 16;
+        var poly = new [numSegments + 2];
+        poly[0] = [_cx, _cy];
+        for (var i = 0; i <= numSegments; i++) {
+            var a = fromAngle + (i.toFloat() / numSegments) * span;
+            var x = _cx + Math.sin(a) * radius;
+            var y = _cy - Math.cos(a) * radius;
+            poly[i + 1] = [x.toNumber(), y.toNumber()];
+        }
+        dc.fillPolygon(poly);
+    }
+
+    private function ensureSunCache() as Lang.Boolean {
+        var now = Time.now();
+        var dayKey = now.value() / 86400;
+        if (_cachedSunValid && _cachedSunDay == dayKey) {
+            return true;
+        }
+        _cachedSunValid = false;
+        var location = getLocation();
+        if (location == null) { return false; }
+        var sunrise = Weather.getSunrise(location, now);
+        var sunset = Weather.getSunset(location, now);
+        if (sunrise == null || sunset == null) { return false; }
+        var sri = Gregorian.info(sunrise, Time.FORMAT_SHORT);
+        var ssi = Gregorian.info(sunset, Time.FORMAT_SHORT);
+        _cachedSunriseHour = sri.hour + sri.min / 60.0;
+        _cachedSunsetHour = ssi.hour + ssi.min / 60.0;
+        _cachedSunDay = dayKey;
+        _cachedSunValid = true;
+        return true;
+    }
+
+    private function getLocation() as Position.Location or Null {
+        var info = Position.getInfo();
+        if (info != null && info.position != null) {
+            return info.position;
+        }
+        return null;
+    }
+
+    private function drawAltTimezone(dc as Graphics.Dc, clockTime) as Void {
+        if (!getEnabledProp()) {
+            return;
+        }
+        var altOffsetUtcMin = getOffsetProp();
+        var localOffsetUtcMin = clockTime.timeZoneOffset / 60;
+        var altOffsetHours = (altOffsetUtcMin - localOffsetUtcMin) / 60.0;
+
+        var localHourFloat = clockTime.hour + clockTime.min / 60.0;
+        var altHourFloat = localHourFloat + altOffsetHours;
+        while (altHourFloat < 0.0) { altHourFloat += 24.0; }
+        while (altHourFloat >= 24.0) { altHourFloat -= 24.0; }
+
+        var altAngle = (altHourFloat - 12.0) / 24.0 * 2.0 * Math.PI;
+        var s = Math.sin(altAngle);
+        var c = Math.cos(altAngle);
+
+        var rTip = 80;
+        var rChevron = rTip - 5;
+        var armLen = 5.0;
+        var armAngleRad = 35.0 * Math.PI / 180.0;
+        var armCos = Math.cos(armAngleRad);
+        var armSin = Math.sin(armAngleRad);
+
+        dc.setColor(ALT_MARKER_COLOR, Graphics.COLOR_TRANSPARENT);
+        dc.setPenWidth(2);
+        dc.drawLine(_cx, _cy, _cx + s * rTip, _cy - c * rTip);
+
+        var apexX = _cx + s * rChevron;
+        var apexY = _cy - c * rChevron;
+        var inwardX = -s;
+        var inwardY = c;
+        var tangX = c;
+        var tangY = s;
+
+        var arm1X = apexX + (armCos * inwardX + armSin * tangX) * armLen;
+        var arm1Y = apexY + (armCos * inwardY + armSin * tangY) * armLen;
+        var arm2X = apexX + (armCos * inwardX - armSin * tangX) * armLen;
+        var arm2Y = apexY + (armCos * inwardY - armSin * tangY) * armLen;
+
+        dc.drawLine(apexX, apexY, arm1X, arm1Y);
+        dc.drawLine(apexX, apexY, arm2X, arm2Y);
+        dc.setPenWidth(1);
+    }
+
+    private function drawSteps(dc as Graphics.Dc) as Void {
+        var info = ActivityMonitor.getInfo();
+        if (info == null) {
+            return;
+        }
+        var steps = (info.steps != null) ? info.steps : 0;
+        var goal = (info.stepGoal != null && info.stepGoal > 0) ? info.stepGoal : 10000;
+
+        var progress = steps.toFloat() / goal.toFloat();
+        if (progress > 1.0) { progress = 1.0; }
+
+        var startClockDeg = 51.0 * 6.0;
+        var totalSpanDeg = 18.0 * 6.0;
+        var pitch = totalSpanDeg / STEPS_NUM_DASHES;
+        var dashDeg = pitch * STEPS_DASH_RATIO;
+        var doneCount = (progress * STEPS_NUM_DASHES).toNumber();
+
+        for (var i = 0; i < STEPS_NUM_DASHES; i++) {
+            var dashStartClock = startClockDeg + i * pitch;
+            var dashEndClock = dashStartClock + dashDeg;
+            var startMath = wrapDeg(90.0 - dashStartClock);
+            var endMath = wrapDeg(90.0 - dashEndClock);
+
+            var done = i < doneCount;
+            dc.setPenWidth(done ? STEPS_PEN_DONE : STEPS_PEN_TODO);
+            dc.setColor(
+                done ? STEPS_COLOR_DONE : STEPS_COLOR_TODO,
+                Graphics.COLOR_TRANSPARENT
+            );
+            dc.drawArc(_cx, _cy, STEPS_ARC_R, Graphics.ARC_CLOCKWISE, startMath, endMath);
+        }
+        dc.setPenWidth(1);
+
+        var valueK = steps / 1000.0;
+        var valueStr = valueK.format("%.1f") + "k";
+
+        var iconW = (_stepsIcon != null) ? _stepsIcon.getWidth() : 0;
+        var iconH = (_stepsIcon != null) ? _stepsIcon.getHeight() : 0;
+        var gap = 4;
+        var textW = dc.getTextWidthInPixels(valueStr, Graphics.FONT_XTINY);
+        var totalW = iconW + gap + textW;
+        var startX = _cx - totalW / 2;
+        var centerY = _cy - 80;
+
+        if (_stepsIcon != null) {
+            dc.drawBitmap(startX, centerY - iconH / 2, _stepsIcon);
+        }
+
+        dc.setColor(Graphics.COLOR_WHITE, Graphics.COLOR_TRANSPARENT);
+        dc.drawText(
+            startX + iconW + gap,
+            centerY,
+            Graphics.FONT_XTINY,
+            valueStr,
+            Graphics.TEXT_JUSTIFY_LEFT | Graphics.TEXT_JUSTIFY_VCENTER
+        );
+    }
+
+    private function wrapDeg(d as Lang.Float) as Lang.Float {
+        var r = d;
+        while (r < 0.0) { r += 360.0; }
+        while (r >= 360.0) { r -= 360.0; }
+        return r;
+    }
+
+    private function drawTicks(dc as Graphics.Dc, info as Gregorian.Info) as Void {
+        var rOuter = _radius - TICK_OUTER_INSET;
+        var rInner = rOuter - TICK_TRACK_WIDTH;
+        var hb = HOUR_TRI_BASE / 2.0;
+
+        dc.setColor(Graphics.COLOR_WHITE, Graphics.COLOR_TRANSPARENT);
+        dc.setPenWidth(1);
+
+        var rDigitVertical = 121;
+        var rDigitHorizontal = 116;
+
+        for (var i = 0; i < 24; i++) {
+            var angle = ((i - 12).toFloat() / 24.0) * 2.0 * Math.PI;
+            var s = Math.sin(angle);
+            var c = Math.cos(angle);
+
+            if (i == 0 || i == 6 || i == 12 || i == 18) {
+                var rDigit = (i == 0 || i == 12) ? rDigitVertical : rDigitHorizontal;
+                var xPos = (_cx + s * rDigit).toNumber();
+                var yPos = (_cy - c * rDigit).toNumber();
+                var label;
+                if (i == 0) {
+                    label = info.day.format("%02d");
+                    drawDateBlock(dc, 180.0, 18.0, 110, 130);
+                } else {
+                    label = i.toString();
+                }
+                drawDiagonalText(
+                    dc,
+                    xPos,
+                    yPos,
+                    Graphics.FONT_TINY,
+                    label,
+                    0xFFAA00,
+                    0xFF5500
+                );
+                dc.setColor(Graphics.COLOR_WHITE, Graphics.COLOR_TRANSPARENT);
+            } else if (i == 3 || i == 9 || i == 15 || i == 21) {
+                var baseX = _cx + s * rOuter;
+                var baseY = _cy - c * rOuter;
+                var tipX = _cx + s * rInner;
+                var tipY = _cy - c * rInner;
+                dc.fillPolygon([
+                    [(baseX + c * hb).toNumber(), (baseY + s * hb).toNumber()],
+                    [(baseX - c * hb).toNumber(), (baseY - s * hb).toNumber()],
+                    [tipX.toNumber(), tipY.toNumber()]
+                ]);
+            } else {
+                dc.drawLine(
+                    _cx + s * rInner,
+                    _cy - c * rInner,
+                    _cx + s * rOuter,
+                    _cy - c * rOuter
+                );
+            }
+        }
+    }
+
+    private function drawIndicators(dc as Graphics.Dc) as Void {
+        var hr = getHeartRate();
+        var stress = getStressLevel();
+        var bb = getBodyBatteryLevel();
+
+        var leftCx = _cx - 45;
+        var rightCx = _cx + 45;
+        var indR = 27;
+
+        var indCy = _cy + 15;
+
+        drawSideBars(dc);
+
+        drawIndicatorBackground(dc, leftCx, indCy, indR);
+        drawIndicatorBackground(dc, rightCx, indCy, indR);
+
+        drawRingIndicator(dc, leftCx, indCy, indR, stress);
+        drawRingIndicator(dc, rightCx, indCy, indR, bb);
+
+        drawHeartIcon(dc, leftCx, indCy - 8);
+        if (hr != null && hr > 0) {
+            dc.setColor(Graphics.COLOR_WHITE, Graphics.COLOR_TRANSPARENT);
+            dc.drawText(
+                leftCx, indCy + 8,
+                Graphics.FONT_XTINY,
+                hr.toString(),
+                Graphics.TEXT_JUSTIFY_CENTER | Graphics.TEXT_JUSTIFY_VCENTER
+            );
+        }
+
+        drawBatteryIcon(dc, rightCx, indCy - 8);
+        if (bb != null && bb >= 0) {
+            dc.setColor(Graphics.COLOR_WHITE, Graphics.COLOR_TRANSPARENT);
+            dc.drawText(
+                rightCx, indCy + 8,
+                Graphics.FONT_XTINY,
+                Math.round(bb).toNumber().toString(),
+                Graphics.TEXT_JUSTIFY_CENTER | Graphics.TEXT_JUSTIFY_VCENTER
+            );
+        }
+    }
+
+    private function drawHeartIcon(dc as Graphics.Dc, cx as Lang.Number, cy as Lang.Number) as Void {
+        dc.setColor(0xAAAAAA, Graphics.COLOR_TRANSPARENT);
+        dc.fillCircle(cx - 3, cy - 1, 3);
+        dc.fillCircle(cx + 3, cy - 1, 3);
+        dc.fillPolygon([
+            [cx - 6, cy + 1],
+            [cx + 6, cy + 1],
+            [cx, cy + 6]
+        ]);
+    }
+
+    private function drawBatteryIcon(dc as Graphics.Dc, cx as Lang.Number, cy as Lang.Number) as Void {
+        dc.setColor(0xAAAAAA, Graphics.COLOR_TRANSPARENT);
+        dc.setPenWidth(1);
+        dc.drawRectangle(cx - 6, cy - 3, 12, 6);
+        dc.fillRectangle(cx + 6, cy - 2, 2, 4);
+    }
+
+    private function drawSideBars(dc as Graphics.Dc) as Void {
+        var recHours = getRecoveryHours();
+        var maxRec = 48.0;
+        var recRatio = 0.0;
+        if (recHours != null) {
+            recRatio = 1.0 - (recHours.toFloat() / maxRec);
+            if (recRatio < 0.0) { recRatio = 0.0; }
+            if (recRatio > 1.0) { recRatio = 1.0; }
+        }
+
+        var imArr = getIntensityMinutes();
+        var imRatio = 0.0;
+        if (imArr[0] != null && imArr[1] != null && imArr[1] > 0) {
+            imRatio = imArr[0].toFloat() / imArr[1].toFloat();
+            if (imRatio < 0.0) { imRatio = 0.0; }
+            if (imRatio > 1.0) { imRatio = 1.0; }
+        }
+
+        drawArcBar(dc, 256.25, 55.0, 96, 5, 11, recRatio, false, 0xAAAAAA);
+        drawArcBar(dc, 103.75, 55.0, 96, 5, 11, imRatio, true, 0xAAAAAA);
+    }
+
+    private function drawArcBar(
+        dc as Graphics.Dc,
+        centerClockDeg as Lang.Float,
+        spanDeg as Lang.Float,
+        radius as Lang.Number,
+        halfH as Lang.Number,
+        segCount as Lang.Number,
+        fillRatio as Lang.Float,
+        fillFromEnd as Lang.Boolean,
+        emptyColor as Lang.Number
+    ) as Void {
+        var startDeg = centerClockDeg - spanDeg / 2.0;
+        var pitch = spanDeg / segCount;
+        var halfW = pitch * 0.15;
+        var rOuter = radius + halfH;
+        var rInner = radius - halfH;
+        var filled = (fillRatio * segCount).toNumber();
+
+        for (var i = 0; i < segCount; i++) {
+            var segCenterDeg = startDeg + (i + 0.5) * pitch;
+            var a1 = (segCenterDeg - halfW) * Math.PI / 180.0;
+            var a2 = (segCenterDeg + halfW) * Math.PI / 180.0;
+            var s1 = Math.sin(a1);
+            var c1 = Math.cos(a1);
+            var s2 = Math.sin(a2);
+            var c2 = Math.cos(a2);
+
+            var idx = fillFromEnd ? (segCount - 1 - i) : i;
+            var color;
+            if (idx < filled) {
+                var t = (segCount > 1) ? idx.toFloat() / (segCount - 1).toFloat() : 0.0;
+                color = gradientColor(t);
+            } else {
+                color = emptyColor;
+            }
+            dc.setColor(color, Graphics.COLOR_TRANSPARENT);
+            dc.fillPolygon([
+                [(_cx + s1 * rOuter).toNumber(), (_cy - c1 * rOuter).toNumber()],
+                [(_cx + s2 * rOuter).toNumber(), (_cy - c2 * rOuter).toNumber()],
+                [(_cx + s2 * rInner).toNumber(), (_cy - c2 * rInner).toNumber()],
+                [(_cx + s1 * rInner).toNumber(), (_cy - c1 * rInner).toNumber()]
+            ]);
+        }
+    }
+
+    private function gradientColor(t as Lang.Float) as Lang.Number {
+        if (t < 0.0) { t = 0.0; }
+        if (t > 1.0) { t = 1.0; }
+        var r = 255;
+        var g = (170.0 * (1.0 - t)).toNumber();
+        var b = 0;
+        return (quantizeMip(r) << 16) | (quantizeMip(g) << 8) | quantizeMip(b);
+    }
+
+    private function quantizeMip(v as Lang.Number) as Lang.Number {
+        if (v < 0x2A) { return 0x00; }
+        if (v < 0x80) { return 0x55; }
+        if (v < 0xD5) { return 0xAA; }
+        return 0xFF;
+    }
+
+    private function getRecoveryHours() as Lang.Numeric or Null {
+        if (!(Toybox has :Complications)) {
+            return null;
+        }
+        try {
+            var id = new Complications.Id(Complications.COMPLICATION_TYPE_RECOVERY_TIME);
+            var c = Complications.getComplication(id);
+            if (c != null && c.value != null) {
+                return c.value as Lang.Numeric;
+            }
+        } catch (e) {
+            return null;
+        }
+        return null;
+    }
+
+    private function getIntensityMinutes() as Lang.Array {
+        var info = ActivityMonitor.getInfo();
+        if (info == null) { return [null, null]; }
+        var current = null;
+        if (info.activeMinutesWeek != null) {
+            current = info.activeMinutesWeek.total;
+        }
+        var goal = (info.activeMinutesWeekGoal != null && info.activeMinutesWeekGoal > 0)
+            ? info.activeMinutesWeekGoal : 150;
+        return [current, goal];
+    }
+
+    private function drawDateBlock(
+        dc as Graphics.Dc,
+        centerClockDeg as Lang.Float,
+        spanDeg as Lang.Float,
+        rInner as Lang.Number,
+        rOuter as Lang.Number
+    ) as Void {
+        var startDeg = centerClockDeg - spanDeg / 2.0;
+        var endDeg = centerClockDeg + spanDeg / 2.0;
+        var startRad = startDeg * Math.PI / 180.0;
+        var endRad = endDeg * Math.PI / 180.0;
+
+        fillDateBlockStipple(dc, centerClockDeg, spanDeg, rInner, rOuter, 0x555555);
+
+        dc.setPenWidth(1);
+
+        var startMath = wrapDeg(90.0 - startDeg);
+        var endMath = wrapDeg(90.0 - endDeg);
+        dc.setColor(0xAAAAAA, Graphics.COLOR_TRANSPARENT);
+        dc.drawArc(_cx, _cy, rInner, Graphics.ARC_CLOCKWISE, startMath, endMath);
+
+        var ss = Math.sin(startRad);
+        var cs = Math.cos(startRad);
+        dc.setColor(0x555555, Graphics.COLOR_TRANSPARENT);
+        dc.drawLine(
+            _cx + ss * rInner, _cy - cs * rInner,
+            _cx + ss * rOuter, _cy - cs * rOuter
+        );
+
+        var se = Math.sin(endRad);
+        var ce = Math.cos(endRad);
+        dc.setColor(0xFFFFFF, Graphics.COLOR_TRANSPARENT);
+        dc.drawLine(
+            _cx + se * rInner, _cy - ce * rInner,
+            _cx + se * rOuter, _cy - ce * rOuter
+        );
+    }
+
+    private function fillDateBlockStipple(
+        dc as Graphics.Dc,
+        centerClockDeg as Lang.Float,
+        spanDeg as Lang.Float,
+        rInner as Lang.Number,
+        rOuter as Lang.Number,
+        color as Lang.Number
+    ) as Void {
+        var halfSpanRad = spanDeg / 2.0 * Math.PI / 180.0;
+        var tanHalf = Math.tan(halfSpanRad);
+        var rInner2 = rInner * rInner;
+        var rOuter2 = rOuter * rOuter;
+
+        dc.setColor(color, Graphics.COLOR_TRANSPARENT);
+
+        for (var y = _cy + rInner; y <= _cy + rOuter; y++) {
+            var dy = y - _cy;
+            var dySq = dy * dy;
+            var maxDx = (tanHalf * dy).toNumber() + 1;
+            var xStart = _cx - maxDx;
+            var xEnd = _cx + maxDx;
+            for (var x = xStart; x <= xEnd; x++) {
+                if (((x + y) & 1) == 0) { continue; }
+                var dx = x - _cx;
+                var r2 = dx * dx + dySq;
+                if (r2 < rInner2 || r2 > rOuter2) { continue; }
+                dc.drawPoint(x, y);
+            }
+        }
+    }
+
+    private function drawIndicatorBackground(
+        dc as Graphics.Dc,
+        cx as Lang.Number,
+        cy as Lang.Number,
+        r as Lang.Number
+    ) as Void {
+        var outerR = r + 4;
+        dc.setColor(NIGHT_BG_COLOR, NIGHT_BG_COLOR);
+        dc.fillCircle(cx, cy, outerR);
+
+        dc.setPenWidth(1);
+        dc.setColor(0xAAAAAA, Graphics.COLOR_TRANSPARENT);
+        dc.drawArc(cx, cy, outerR, Graphics.ARC_CLOCKWISE, 45, 225);
+        dc.setColor(0x555555, Graphics.COLOR_TRANSPARENT);
+        dc.drawArc(cx, cy, outerR, Graphics.ARC_CLOCKWISE, 225, 45);
+    }
+
+    private function drawRingIndicator(
+        dc as Graphics.Dc,
+        cx as Lang.Number,
+        cy as Lang.Number,
+        r as Lang.Number,
+        value as Lang.Number or Null
+    ) as Void {
+        var total = 16;
+        var filled = 0;
+        if (value != null) {
+            filled = ((value * total) / 100).toNumber();
+            if (filled > total) { filled = total; }
+            if (filled < 0) { filled = 0; }
+        }
+
+        var pitch = 360.0 / total;
+        var dashRatio = 0.7;
+        var dashDeg = pitch * dashRatio;
+
+        for (var i = 0; i < total; i++) {
+            var startClock = i * pitch;
+            var endClock = startClock + dashDeg;
+            var startMath = wrapDeg(90.0 - startClock);
+            var endMath = wrapDeg(90.0 - endClock);
+
+            var done = i < filled;
+            dc.setPenWidth(done ? 2 : 1);
+            dc.setColor(done ? 0xAA0000 : 0x555555, Graphics.COLOR_TRANSPARENT);
+            dc.drawArc(cx, cy, r, Graphics.ARC_CLOCKWISE, startMath, endMath);
+        }
+        dc.setPenWidth(1);
+    }
+
+    private function getHeartRate() as Lang.Number or Null {
+        if (!(Toybox has :SensorHistory) || !(SensorHistory has :getHeartRateHistory)) {
+            return null;
+        }
+        var iter = SensorHistory.getHeartRateHistory({
+            :period => 10,
+            :order => SensorHistory.ORDER_NEWEST_FIRST
+        });
+        return firstValidSample(iter);
+    }
+
+    private function getStressLevel() as Lang.Number or Null {
+        if (!(Toybox has :SensorHistory) || !(SensorHistory has :getStressHistory)) {
+            return null;
+        }
+        var iter = SensorHistory.getStressHistory({
+            :period => 10,
+            :order => SensorHistory.ORDER_NEWEST_FIRST
+        });
+        return firstValidSample(iter);
+    }
+
+    private function getBodyBatteryLevel() as Lang.Numeric or Null {
+        if (!(Toybox has :SensorHistory) || !(SensorHistory has :getBodyBatteryHistory)) {
+            return null;
+        }
+        var iter = SensorHistory.getBodyBatteryHistory({
+            :period => 10,
+            :order => SensorHistory.ORDER_NEWEST_FIRST
+        });
+        return firstValidSample(iter);
+    }
+
+    private function firstValidSample(iter) as Lang.Numeric or Null {
+        if (iter == null) { return null; }
+        for (var i = 0; i < 10; i++) {
+            var sample = iter.next();
+            if (sample == null) { break; }
+            if (sample.data != null) { return sample.data; }
+        }
+        return null;
+    }
+
+    private function drawBrand(dc as Graphics.Dc) as Void {
+        var label = "FENIX";
+        var font = _brandFont;
+        var textY = _cy - 35;
+        var spacing = 3;
+
+        dc.setColor(0xAAAAAA, Graphics.COLOR_TRANSPARENT);
+
+        var charWidths = new [label.length()];
+        var totalW = 0;
+        for (var i = 0; i < label.length(); i++) {
+            var ch = label.substring(i, i + 1);
+            charWidths[i] = dc.getTextWidthInPixels(ch, font);
+            totalW += charWidths[i];
+            if (i < label.length() - 1) { totalW += spacing; }
+        }
+
+        var x = (_cx - totalW / 2).toNumber();
+        var eCenterX = x;
+        for (var i = 0; i < label.length(); i++) {
+            var ch = label.substring(i, i + 1);
+            dc.drawText(
+                x, textY, font, ch,
+                Graphics.TEXT_JUSTIFY_LEFT | Graphics.TEXT_JUSTIFY_VCENTER
+            );
+            if (i == 1) {
+                eCenterX = x + charWidths[i] / 2;
+            }
+            x += charWidths[i] + spacing;
+        }
+
+        var fontH = dc.getFontHeight(font);
+        var lineY = (textY - fontH / 2 + 1).toNumber();
+        var halfBar = (charWidths[1] / 2).toNumber();
+        dc.setPenWidth(1);
+        dc.drawLine(eCenterX - halfBar, lineY, eCenterX + halfBar, lineY);
+    }
+
+    private function drawWeather(dc as Graphics.Dc) as Void {
+        if (!(Toybox has :Weather)) {
+            return;
+        }
+        var conditions = Weather.getCurrentConditions();
+        if (conditions == null) {
+            return;
+        }
+
+        var iconX = _cx + 59;
+        var textX = _cx + 74;
+        var rowY = _cy - 44;
+
+        if (conditions.condition != null) {
+            drawWeatherIcon(dc, iconX, rowY, conditions.condition);
+        }
+        if (conditions.temperature != null) {
+            var tempStr = Math.round(conditions.temperature).toNumber().toString() + "°";
+            dc.setColor(Graphics.COLOR_WHITE, Graphics.COLOR_TRANSPARENT);
+            dc.drawText(
+                textX, rowY,
+                Graphics.FONT_XTINY,
+                tempStr,
+                Graphics.TEXT_JUSTIFY_LEFT | Graphics.TEXT_JUSTIFY_VCENTER
+            );
+        }
+    }
+
+    private function drawWeatherIcon(dc as Graphics.Dc, cx as Lang.Number, cy as Lang.Number, condition as Lang.Number) as Void {
+        var cat = weatherCategory(condition);
+        dc.setColor(0xAAAAAA, Graphics.COLOR_TRANSPARENT);
+
+        if (cat == 0) {
+            dc.fillCircle(cx, cy, 3);
+            dc.setPenWidth(1);
+            for (var i = 0; i < 8; i++) {
+                var a = i * Math.PI / 4;
+                var s = Math.sin(a);
+                var c = Math.cos(a);
+                dc.drawLine(
+                    cx + s * 5, cy - c * 5,
+                    cx + s * 7, cy - c * 7
+                );
+            }
+        } else if (cat == 2 || cat == 3) {
+            dc.fillCircle(cx - 3, cy - 2, 3);
+            dc.fillCircle(cx + 1, cy - 4, 4);
+            dc.fillCircle(cx + 4, cy - 2, 3);
+            dc.fillRectangle(cx - 6, cy - 1, 12, 2);
+            if (cat == 2) {
+                dc.fillCircle(cx - 3, cy + 4, 1);
+                dc.fillCircle(cx, cy + 5, 1);
+                dc.fillCircle(cx + 3, cy + 4, 1);
+            } else {
+                dc.fillCircle(cx - 3, cy + 4, 1);
+                dc.fillCircle(cx, cy + 6, 1);
+                dc.fillCircle(cx + 3, cy + 4, 1);
+            }
+        } else {
+            dc.fillCircle(cx - 3, cy + 1, 3);
+            dc.fillCircle(cx + 1, cy - 1, 4);
+            dc.fillCircle(cx + 4, cy + 1, 3);
+            dc.fillRectangle(cx - 6, cy + 2, 12, 2);
+        }
+    }
+
+    private function weatherCategory(condition as Lang.Number) as Lang.Number {
+        if (condition == Weather.CONDITION_CLEAR
+            || (Weather has :CONDITION_FAIR && condition == Weather.CONDITION_FAIR)
+            || (Weather has :CONDITION_MOSTLY_CLEAR && condition == Weather.CONDITION_MOSTLY_CLEAR)) {
+            return 0;
+        }
+        if ((Weather has :CONDITION_RAIN && condition == Weather.CONDITION_RAIN)
+            || (Weather has :CONDITION_LIGHT_RAIN && condition == Weather.CONDITION_LIGHT_RAIN)
+            || (Weather has :CONDITION_HEAVY_RAIN && condition == Weather.CONDITION_HEAVY_RAIN)
+            || (Weather has :CONDITION_DRIZZLE && condition == Weather.CONDITION_DRIZZLE)
+            || (Weather has :CONDITION_THUNDERSTORMS && condition == Weather.CONDITION_THUNDERSTORMS)) {
+            return 2;
+        }
+        if ((Weather has :CONDITION_SNOW && condition == Weather.CONDITION_SNOW)
+            || (Weather has :CONDITION_LIGHT_SNOW && condition == Weather.CONDITION_LIGHT_SNOW)
+            || (Weather has :CONDITION_HEAVY_SNOW && condition == Weather.CONDITION_HEAVY_SNOW)) {
+            return 3;
+        }
+        return 1;
+    }
+
+    private function drawWeekdays(dc as Graphics.Dc, info as Gregorian.Info) as Void {
+        var labels = ["M", "T", "W", "T", "F", "S", "S"];
+        var dowInfo = Gregorian.info(Time.now(), Time.FORMAT_SHORT);
+        var dayIdx = (dowInfo.day_of_week + 5) % 7;
+
+        var startAngle = 140.0 * Math.PI / 180.0;
+        var spanAngle = 80.0 * Math.PI / 180.0;
+        var radius = 98;
+
+        for (var i = 0; i < 7; i++) {
+            var angle = startAngle + spanAngle - ((i + 0.5).toFloat() / 7.0) * spanAngle;
+            var s = Math.sin(angle);
+            var c = Math.cos(angle);
+            var x = _cx + s * radius;
+            var y = _cy - c * radius;
+
+            var color = (i == dayIdx) ? 0xAA0000 : 0x555555;
+            dc.setColor(color, Graphics.COLOR_TRANSPARENT);
+
+            if (_weekdayFont != null) {
+                var clockDeg = angle * 180.0 / Math.PI;
+                var baseAngle = 180.0 - clockDeg;
+                while (baseAngle < 0.0) { baseAngle += 360.0; }
+                while (baseAngle >= 360.0) { baseAngle -= 360.0; }
+                var xn = x.toNumber();
+                var yn = y.toNumber();
+                for (var pass = 0; pass < 2; pass++) {
+                    var dx = (pass == 0) ? 0 : 1;
+                    dc.drawAngledText(
+                        xn + dx,
+                        yn,
+                        _weekdayFont,
+                        labels[i],
+                        Graphics.TEXT_JUSTIFY_CENTER | Graphics.TEXT_JUSTIFY_VCENTER,
+                        baseAngle
+                    );
+                }
+            } else {
+                dc.setColor(0xFF0000, Graphics.COLOR_TRANSPARENT);
+                dc.drawText(
+                    x.toNumber(),
+                    y.toNumber(),
+                    Graphics.FONT_XTINY,
+                    labels[i],
+                    Graphics.TEXT_JUSTIFY_CENTER | Graphics.TEXT_JUSTIFY_VCENTER
+                );
+            }
+        }
+    }
+
+    private function drawHand(
+        dc as Graphics.Dc,
+        angle as Lang.Float,
+        length as Lang.Float,
+        widest as Lang.Number,
+        fillColor as Lang.Number,
+        cutoutColor as Lang.Number
+    ) as Void {
+        var s = Math.sin(angle);
+        var c = Math.cos(angle);
+
+        var hw = widest / 2.0;
+        var bw = widest * 0.10;
+        var shoulderY = -length * 0.75;
+        var baseY = (PIVOT_R - HAND_BASE_INSET).toFloat();
+
+        var outer = [
+            [ 0.0,  -length],
+            [  hw,   shoulderY],
+            [  bw,   baseY],
+            [ -bw,   baseY],
+            [ -hw,   shoulderY]
+        ];
+
+        var cw = widest * 0.30;
+        var cTop = -length * 0.65;
+        var cBot = -(PIVOT_R + CUTOUT_GAP).toFloat();
+        var cHw = cw / 2.0;
+
+        var inner = [
+            [-cHw, cTop],
+            [ cHw, cTop],
+            [ cHw, cBot],
+            [-cHw, cBot]
+        ];
+
+        dc.setColor(fillColor, Graphics.COLOR_TRANSPARENT);
+        dc.fillPolygon(rotatePoly(outer, s, c));
+
+        dc.setColor(cutoutColor, Graphics.COLOR_TRANSPARENT);
+        dc.fillPolygon(rotatePoly(inner, s, c));
+    }
+
+    private function rotatePoly(
+        local as Lang.Array,
+        s as Lang.Float,
+        c as Lang.Float
+    ) as Lang.Array {
+        var n = local.size();
+        var poly = new [n];
+        for (var i = 0; i < n; i++) {
+            var px = local[i][0];
+            var py = local[i][1];
+            var rx = px * c - py * s;
+            var ry = px * s + py * c;
+            poly[i] = [(_cx + rx).toNumber(), (_cy + ry).toNumber()];
+        }
+        return poly;
+    }
+}

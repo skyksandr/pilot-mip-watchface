@@ -1,0 +1,7 @@
+{
+    "monkeyC.javaPath": "/Users/aleksandrkunin/.asdf/installs/java/openjdk-21/bin/java",
+    "monkeyC.developerKeyPath": "/Users/aleksandrkunin/.Garmin/ConnectIQ/developer_key.der",
+    "files.associations": {
+        "*.mc": "monkeyc"
+    }
+}

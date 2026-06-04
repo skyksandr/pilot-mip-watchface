@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<settings>
+    <setting propertyKey="@Properties.altTzEnabled" title="@Strings.AltTzEnabled">
+        <settingConfig type="boolean"/>
+    </setting>
+    <setting propertyKey="@Properties.altTzOffsetUtc" title="@Strings.AltTzOffset">
+        <settingConfig type="numeric" min="-720" max="840"/>
+    </setting>
+</settings>
