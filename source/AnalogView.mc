@@ -5,7 +5,6 @@ using Toybox.Lang;
 using Toybox.Math;
 using Toybox.Time;
 using Toybox.Time.Gregorian;
-using Toybox.Position;
 using Toybox.Weather;
 using Toybox.Application;
 using Toybox.ActivityMonitor;
@@ -26,10 +25,6 @@ class AnalogView extends WatchUi.WatchFace {
     private var _stepsIcon as WatchUi.BitmapResource or Null = null;
     private var _weekdayFont as Graphics.VectorFont or Null = null;
     private var _brandFont as Graphics.FontType or Null = null;
-    private var _cachedSunDay as Lang.Number = -1;
-    private var _cachedSunriseHour as Lang.Float = 6.0;
-    private var _cachedSunsetHour as Lang.Float = 20.0;
-    private var _cachedSunValid as Lang.Boolean = false;
 
     private const SECOND_LEN_RATIO = 0.88;
     private const SECOND_TAIL = 22;
@@ -39,8 +34,6 @@ class AnalogView extends WatchUi.WatchFace {
     private const CUTOUT_GAP = 5;
     private const TICK_OUTER_INSET = 0;
     private const TICK_TRACK_WIDTH = 10;
-    private const HOUR_TRI_BASE = 8;
-    private const DAY_BG_COLOR = 0x005555;
     private const NIGHT_BG_COLOR = 0x000000;
     private const ALT_MARKER_COLOR = 0xFF8800;
     private const STEPS_ARC_R = 100;
@@ -151,8 +144,8 @@ class AnalogView extends WatchUi.WatchFace {
         drawIndicators(dc);
         drawBrand(dc);
 
-        var hourFloat = clockTime.hour + clockTime.min / 60.0;
-        var hourAngle = (hourFloat - 12.0) / 24.0 * 2.0 * Math.PI;
+        var hourFloat = (clockTime.hour % 12) + clockTime.min / 60.0;
+        var hourAngle = hourFloat / 12.0 * 2.0 * Math.PI;
         var minuteAngle = clockTime.min / 60.0 * 2.0 * Math.PI;
 
         drawHand(dc, hourAngle, _radius * 0.55, 14, Graphics.COLOR_WHITE, Graphics.COLOR_BLACK);
@@ -241,34 +234,6 @@ class AnalogView extends WatchUi.WatchFace {
     private function drawDayNightBackground(dc as Graphics.Dc) as Void {
         dc.setColor(NIGHT_BG_COLOR, NIGHT_BG_COLOR);
         dc.clear();
-
-        if (!ensureSunCache()) {
-            return;
-        }
-        var sunriseHourF = _cachedSunriseHour;
-        var sunsetHourF = _cachedSunsetHour;
-
-        var srAngle = (sunriseHourF - 12.0) / 24.0 * 2.0 * Math.PI;
-        var ssAngle = (sunsetHourF - 12.0) / 24.0 * 2.0 * Math.PI;
-
-        fillDayStipple(dc, srAngle, ssAngle, DAY_BG_COLOR);
-    }
-
-    private function fillDayStipple(
-        dc as Graphics.Dc,
-        srAngle as Lang.Float,
-        ssAngle as Lang.Float,
-        color as Lang.Number
-    ) as Void {
-        dc.setColor(color, Graphics.COLOR_TRANSPARENT);
-        fillPie(dc, srAngle, 0.0);
-        fillPie(dc, 0.0, ssAngle);
-
-        dc.setColor(NIGHT_BG_COLOR, Graphics.COLOR_TRANSPARENT);
-        dc.setPenWidth(1);
-        for (var y = 0; y < _height; y += 2) {
-            dc.drawLine(0, y, _width - 1, y);
-        }
     }
 
     private function drawDiagonalText(
@@ -307,53 +272,6 @@ class AnalogView extends WatchUi.WatchFace {
         dc.clearClip();
     }
 
-    private function fillPie(dc as Graphics.Dc, fromAngle as Lang.Float, toAngle as Lang.Float) as Void {
-        var span = toAngle - fromAngle;
-        while (span < 0.0) { span += 2.0 * Math.PI; }
-        if (span < 0.001) { return; }
-
-        var radius = (_radius * 1.5).toFloat();
-        var numSegments = 16;
-        var poly = new [numSegments + 2];
-        poly[0] = [_cx, _cy];
-        for (var i = 0; i <= numSegments; i++) {
-            var a = fromAngle + (i.toFloat() / numSegments) * span;
-            var x = _cx + Math.sin(a) * radius;
-            var y = _cy - Math.cos(a) * radius;
-            poly[i + 1] = [x.toNumber(), y.toNumber()];
-        }
-        dc.fillPolygon(poly);
-    }
-
-    private function ensureSunCache() as Lang.Boolean {
-        var now = Time.now();
-        var dayKey = now.value() / 86400;
-        if (_cachedSunValid && _cachedSunDay == dayKey) {
-            return true;
-        }
-        _cachedSunValid = false;
-        var location = getLocation();
-        if (location == null) { return false; }
-        var sunrise = Weather.getSunrise(location, now);
-        var sunset = Weather.getSunset(location, now);
-        if (sunrise == null || sunset == null) { return false; }
-        var sri = Gregorian.info(sunrise, Time.FORMAT_SHORT);
-        var ssi = Gregorian.info(sunset, Time.FORMAT_SHORT);
-        _cachedSunriseHour = sri.hour + sri.min / 60.0;
-        _cachedSunsetHour = ssi.hour + ssi.min / 60.0;
-        _cachedSunDay = dayKey;
-        _cachedSunValid = true;
-        return true;
-    }
-
-    private function getLocation() as Position.Location or Null {
-        var info = Position.getInfo();
-        if (info != null && info.position != null) {
-            return info.position;
-        }
-        return null;
-    }
-
     private function drawAltTimezone(dc as Graphics.Dc, clockTime) as Void {
         if (!getEnabledProp()) {
             return;
@@ -364,10 +282,10 @@ class AnalogView extends WatchUi.WatchFace {
 
         var localHourFloat = clockTime.hour + clockTime.min / 60.0;
         var altHourFloat = localHourFloat + altOffsetHours;
-        while (altHourFloat < 0.0) { altHourFloat += 24.0; }
-        while (altHourFloat >= 24.0) { altHourFloat -= 24.0; }
+        while (altHourFloat < 0.0) { altHourFloat += 12.0; }
+        while (altHourFloat >= 12.0) { altHourFloat -= 12.0; }
 
-        var altAngle = (altHourFloat - 12.0) / 24.0 * 2.0 * Math.PI;
+        var altAngle = altHourFloat / 12.0 * 2.0 * Math.PI;
         var s = Math.sin(altAngle);
         var c = Math.cos(altAngle);
 
@@ -467,7 +385,6 @@ class AnalogView extends WatchUi.WatchFace {
     private function drawTicks(dc as Graphics.Dc, info as Gregorian.Info) as Void {
         var rOuter = _radius - TICK_OUTER_INSET;
         var rInner = rOuter - TICK_TRACK_WIDTH;
-        var hb = HOUR_TRI_BASE / 2.0;
 
         dc.setColor(Graphics.COLOR_WHITE, Graphics.COLOR_TRANSPARENT);
         dc.setPenWidth(1);
@@ -475,19 +392,21 @@ class AnalogView extends WatchUi.WatchFace {
         var rDigitVertical = 121;
         var rDigitHorizontal = 116;
 
-        for (var i = 0; i < 24; i++) {
-            var angle = ((i - 12).toFloat() / 24.0) * 2.0 * Math.PI;
+        for (var i = 0; i < 12; i++) {
+            var angle = (i.toFloat() / 12.0) * 2.0 * Math.PI;
             var s = Math.sin(angle);
             var c = Math.cos(angle);
 
-            if (i == 0 || i == 6 || i == 12 || i == 18) {
-                var rDigit = (i == 0 || i == 12) ? rDigitVertical : rDigitHorizontal;
+            if (i == 0 || i == 3 || i == 6 || i == 9) {
+                var rDigit = (i == 0 || i == 6) ? rDigitVertical : rDigitHorizontal;
                 var xPos = (_cx + s * rDigit).toNumber();
                 var yPos = (_cy - c * rDigit).toNumber();
                 var label;
-                if (i == 0) {
+                if (i == 6) {
                     label = info.day.format("%02d");
                     drawDateBlock(dc, 180.0, 18.0, 110, 130);
+                } else if (i == 0) {
+                    label = "12";
                 } else {
                     label = i.toString();
                 }
@@ -501,16 +420,6 @@ class AnalogView extends WatchUi.WatchFace {
                     0xFF5500
                 );
                 dc.setColor(Graphics.COLOR_WHITE, Graphics.COLOR_TRANSPARENT);
-            } else if (i == 3 || i == 9 || i == 15 || i == 21) {
-                var baseX = _cx + s * rOuter;
-                var baseY = _cy - c * rOuter;
-                var tipX = _cx + s * rInner;
-                var tipY = _cy - c * rInner;
-                dc.fillPolygon([
-                    [(baseX + c * hb).toNumber(), (baseY + s * hb).toNumber()],
-                    [(baseX - c * hb).toNumber(), (baseY - s * hb).toNumber()],
-                    [tipX.toNumber(), tipY.toNumber()]
-                ]);
             } else {
                 dc.drawLine(
                     _cx + s * rInner,
