@@ -28,6 +28,7 @@ class AnalogView extends WatchUi.WatchFace {
     private var _weekdayFont as Graphics.VectorFont or Null = null;
 
     private var _awake as Lang.Boolean = true;
+    private var _partialUpdatesAllowed as Lang.Boolean = true;
     // Watch heading in HEADING_STEP units, null when asleep or unknown.
     private var _headingStep as Lang.Number or Null = null;
     private var _sunLocation as Position.Location or Null = null;
@@ -89,6 +90,8 @@ class AnalogView extends WatchUi.WatchFace {
     private const WIND_RELATIVE_COLOR = 0x00AAFF;
     private const ARROW_COLOR = 0xAAAAAA;
     private const TREND_WINDOW_SEC = 10800;
+    // Share of the air pressure lost per meter of climb, standard atmosphere at 15 °C.
+    private const PRESSURE_LOSS_PER_M = 0.0001186;
 
     function initialize() {
         WatchFace.initialize();
@@ -145,6 +148,12 @@ class AnalogView extends WatchUi.WatchFace {
         WatchUi.requestUpdate();
     }
 
+    // Without partial updates a second hand drawn asleep would stay frozen for a minute.
+    function stopPartialUpdates() as Void {
+        _partialUpdatesAllowed = false;
+        WatchUi.requestUpdate();
+    }
+
     function onUpdate(dc as Graphics.Dc) as Void {
         var clockTime = System.getClockTime();
         var info = Gregorian.info(Time.now(), Time.FORMAT_MEDIUM);
@@ -163,8 +172,10 @@ class AnalogView extends WatchUi.WatchFace {
             renderFace(dc, clockTime, info);
         }
 
-        drawSecond(dc, clockTime.sec);
-        _lastSecBbox = secondHandBbox(clockTime.sec);
+        if (_awake || _partialUpdatesAllowed) {
+            drawSecond(dc, clockTime.sec);
+            _lastSecBbox = secondHandBbox(clockTime.sec);
+        }
         drawCenterCap(dc);
     }
 
@@ -751,29 +762,33 @@ class AnalogView extends WatchUi.WatchFace {
     }
 
     // hPa change over about 3 hours. The history is measured at the watch, so
-    // changes too big for weather are treated as a change of altitude.
+    // the effect of climbs and descents is taken out using the elevation
+    // history. A change still too big for weather is not shown.
     private function getPressureTrend() as Lang.Float or Null {
-        var period = new Time.Duration(TREND_WINDOW_SEC);
-        var newest = firstValidPressure(period, SensorHistory.ORDER_NEWEST_FIRST);
-        var oldest = firstValidPressure(period, SensorHistory.ORDER_OLDEST_FIRST);
+        var newestFirst = {
+            :period => new Time.Duration(TREND_WINDOW_SEC),
+            :order => SensorHistory.ORDER_NEWEST_FIRST
+        };
+        var oldestFirst = {
+            :period => new Time.Duration(TREND_WINDOW_SEC),
+            :order => SensorHistory.ORDER_OLDEST_FIRST
+        };
+        var newest = firstValidEntry(SensorHistory.getPressureHistory(newestFirst));
+        var oldest = firstValidEntry(SensorHistory.getPressureHistory(oldestFirst));
         if (newest == null || oldest == null) { return null; }
         if (newest.when.value() - oldest.when.value() < TREND_WINDOW_SEC / 2) { return null; }
-        var delta = (newest.data - oldest.data) / 100.0;
+        var delta = newest.data - oldest.data;
+
+        var elevationNow = firstValidSample(SensorHistory.getElevationHistory(newestFirst));
+        var elevationThen = firstValidSample(SensorHistory.getElevationHistory(oldestFirst));
+        if (elevationNow != null && elevationThen != null) {
+            var meanPressure = (newest.data + oldest.data) / 2.0;
+            delta += (elevationNow - elevationThen) * meanPressure * PRESSURE_LOSS_PER_M;
+        }
+
+        delta /= 100.0;
         if (delta > 10.0 || delta < -10.0) { return null; }
         return delta;
-    }
-
-    private function firstValidPressure(
-        period as Time.Duration,
-        order as SensorHistory.Order
-    ) as SensorHistory.SensorSample or Null {
-        var iter = SensorHistory.getPressureHistory({:period => period, :order => order});
-        for (var i = 0; i < 10; i++) {
-            var sample = iter.next();
-            if (sample == null) { return null; }
-            if (sample.data != null) { return sample; }
-        }
-        return null;
     }
 
     // 0 degrees points up.
@@ -893,7 +908,7 @@ class AnalogView extends WatchUi.WatchFace {
         return info.hour + info.min / 60.0;
     }
 
-    // Neither source needs the Positioning permission.
+    // Both sources are always null without the Positioning permission.
     private function getSunLocation() as Position.Location or Null {
         var conditions = Weather.getCurrentConditions();
         if (conditions != null && conditions.observationLocationPosition != null) {
@@ -1060,12 +1075,19 @@ class AnalogView extends WatchUi.WatchFace {
         return firstValidSample(iter);
     }
 
-    private function firstValidSample(iter) as Lang.Numeric or Null {
+    private function firstValidSample(iter as SensorHistory.SensorHistoryIterator or Null) as Lang.Numeric or Null {
+        var entry = firstValidEntry(iter);
+        return (entry != null) ? entry.data : null;
+    }
+
+    private function firstValidEntry(
+        iter as SensorHistory.SensorHistoryIterator or Null
+    ) as SensorHistory.SensorSample or Null {
         if (iter == null) { return null; }
         for (var i = 0; i < 10; i++) {
             var sample = iter.next();
-            if (sample == null) { break; }
-            if (sample.data != null) { return sample.data; }
+            if (sample == null) { return null; }
+            if (sample.data != null) { return sample; }
         }
         return null;
     }
@@ -1177,7 +1199,12 @@ class AnalogView extends WatchUi.WatchFace {
             drawWeatherIcon(dc, iconX, rowY, conditions.condition);
         }
         if (conditions.temperature != null) {
-            var tempStr = Math.round(conditions.temperature).toNumber().toString() + "°";
+            // Always reported in Celsius.
+            var temp = conditions.temperature;
+            if (System.getDeviceSettings().temperatureUnits == System.UNIT_STATUTE) {
+                temp = temp * 1.8 + 32;
+            }
+            var tempStr = Math.round(temp).toNumber().toString() + "°";
             dc.setColor(Graphics.COLOR_WHITE, Graphics.COLOR_TRANSPARENT);
             dc.drawText(
                 textX, rowY,
@@ -1226,23 +1253,40 @@ class AnalogView extends WatchUi.WatchFace {
         }
     }
 
+    // 0 sun, 1 cloud, 2 rain, 3 snow. A mere chance of precipitation stays a cloud.
     private function weatherCategory(condition as Lang.Number) as Lang.Number {
-        if (condition == Weather.CONDITION_CLEAR
-            || (Weather has :CONDITION_FAIR && condition == Weather.CONDITION_FAIR)
-            || (Weather has :CONDITION_MOSTLY_CLEAR && condition == Weather.CONDITION_MOSTLY_CLEAR)) {
-            return 0;
-        }
-        if ((Weather has :CONDITION_RAIN && condition == Weather.CONDITION_RAIN)
-            || (Weather has :CONDITION_LIGHT_RAIN && condition == Weather.CONDITION_LIGHT_RAIN)
-            || (Weather has :CONDITION_HEAVY_RAIN && condition == Weather.CONDITION_HEAVY_RAIN)
-            || (Weather has :CONDITION_DRIZZLE && condition == Weather.CONDITION_DRIZZLE)
-            || (Weather has :CONDITION_THUNDERSTORMS && condition == Weather.CONDITION_THUNDERSTORMS)) {
-            return 2;
-        }
-        if ((Weather has :CONDITION_SNOW && condition == Weather.CONDITION_SNOW)
-            || (Weather has :CONDITION_LIGHT_SNOW && condition == Weather.CONDITION_LIGHT_SNOW)
-            || (Weather has :CONDITION_HEAVY_SNOW && condition == Weather.CONDITION_HEAVY_SNOW)) {
-            return 3;
+        switch (condition) {
+            case Weather.CONDITION_CLEAR:
+            case Weather.CONDITION_FAIR:
+            case Weather.CONDITION_MOSTLY_CLEAR:
+                return 0;
+            case Weather.CONDITION_RAIN:
+            case Weather.CONDITION_LIGHT_RAIN:
+            case Weather.CONDITION_HEAVY_RAIN:
+            case Weather.CONDITION_DRIZZLE:
+            case Weather.CONDITION_LIGHT_SHOWERS:
+            case Weather.CONDITION_SHOWERS:
+            case Weather.CONDITION_HEAVY_SHOWERS:
+            case Weather.CONDITION_SCATTERED_SHOWERS:
+            case Weather.CONDITION_THUNDERSTORMS:
+            case Weather.CONDITION_SCATTERED_THUNDERSTORMS:
+            case Weather.CONDITION_FREEZING_RAIN:
+            case Weather.CONDITION_HAIL:
+            case Weather.CONDITION_UNKNOWN_PRECIPITATION:
+            case Weather.CONDITION_TROPICAL_STORM:
+            case Weather.CONDITION_HURRICANE:
+                return 2;
+            case Weather.CONDITION_SNOW:
+            case Weather.CONDITION_LIGHT_SNOW:
+            case Weather.CONDITION_HEAVY_SNOW:
+            case Weather.CONDITION_FLURRIES:
+            case Weather.CONDITION_ICE_SNOW:
+            case Weather.CONDITION_SLEET:
+            case Weather.CONDITION_WINTRY_MIX:
+            case Weather.CONDITION_RAIN_SNOW:
+            case Weather.CONDITION_LIGHT_RAIN_SNOW:
+            case Weather.CONDITION_HEAVY_RAIN_SNOW:
+                return 3;
         }
         return 1;
     }

@@ -11,7 +11,7 @@ class AnalogApp extends Application.AppBase {
 
     function getInitialView() {
         _view = new AnalogView();
-        return [ _view ];
+        return [ _view, new AnalogDelegate(_view) ];
     }
 
     function getSettingsView() {
