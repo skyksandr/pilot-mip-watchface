@@ -49,7 +49,7 @@ class AnalogView extends WatchUi.WatchFace {
     private const MINUTE_TICK_COLOR = 0xAAAAAA;
     private const NIGHT_BG_COLOR = 0x000000;
     private const ALT_MARKER_COLOR = 0xFF8800;
-    private const ALT_MARKER_TIP_R = 114;
+    private const ALT_MARKER_BASE_R = 114;
     private const STEPS_ARC_R = 100;
     private const STEPS_NUM_DASHES = 11;
     private const STEPS_DASH_RATIO = 0.65;
@@ -349,13 +349,13 @@ class AnalogView extends WatchUi.WatchFace {
         var s = Math.sin(altAngle);
         var c = Math.cos(altAngle);
 
-        // Triangle on the rim pointing inward; the black one behind separates it
+        // Triangle on the rim pointing outward; the black one behind separates it
         // from the ticks and digits it passes over.
         dc.setAntiAlias(true);
         dc.setColor(NIGHT_BG_COLOR, Graphics.COLOR_TRANSPARENT);
-        fillHandPoly(dc, s, c, [[_radius, -9.0], [ALT_MARKER_TIP_R - 4, 0.0], [_radius, 9.0]]);
+        fillHandPoly(dc, s, c, [[ALT_MARKER_BASE_R - 2, -9.0], [_radius + 4, 0.0], [ALT_MARKER_BASE_R - 2, 9.0]]);
         dc.setColor(ALT_MARKER_COLOR, Graphics.COLOR_TRANSPARENT);
-        fillHandPoly(dc, s, c, [[_radius, -6.0], [ALT_MARKER_TIP_R, 0.0], [_radius, 6.0]]);
+        fillHandPoly(dc, s, c, [[ALT_MARKER_BASE_R, -6.0], [_radius, 0.0], [ALT_MARKER_BASE_R, 6.0]]);
         dc.setAntiAlias(false);
     }
 
@@ -484,11 +484,11 @@ class AnalogView extends WatchUi.WatchFace {
         var stress = getStressLevel();
         var bb = getBodyBatteryLevel();
 
-        var leftCx = _cx - 45;
-        var rightCx = _cx + 45;
+        var leftCx = _cx - 52;
+        var rightCx = _cx + 52;
         var indR = 27;
 
-        var indCy = _cy + 15;
+        var indCy = _cy + 8;
 
         drawIndicatorBackground(dc, leftCx, indCy, indR);
         drawIndicatorBackground(dc, rightCx, indCy, indR);
@@ -643,6 +643,8 @@ class AnalogView extends WatchUi.WatchFace {
         if (spread > SPREAD_MAX) { spread = SPREAD_MAX; }
         drawArcMarker(dc, arcEnd - SUN_ARC_SPAN * spread / SPREAD_MAX);
 
+        drawFogIcon(dc, _cx + 69, _cy + 55);
+
         var iconX = _cx + 59;
         var rowY = _cy - 30;
         dc.setColor(DEW_COLOR, Graphics.COLOR_TRANSPARENT);
@@ -654,6 +656,14 @@ class AnalogView extends WatchUi.WatchFace {
             Math.round(dew).toNumber().toString() + "°",
             Graphics.TEXT_JUSTIFY_LEFT | Graphics.TEXT_JUSTIFY_VCENTER
         );
+    }
+
+    // Marks the low end of the spread arc: marker near this icon = fog likely.
+    private function drawFogIcon(dc as Graphics.Dc, cx as Lang.Number, cy as Lang.Number) as Void {
+        dc.setColor(0xAAAAAA, Graphics.COLOR_TRANSPARENT);
+        dc.fillRectangle(cx - 3, cy - 5, 8, 2);
+        dc.fillRectangle(cx - 6, cy - 1, 11, 2);
+        dc.fillRectangle(cx - 4, cy + 3, 8, 2);
     }
 
     private function getDewPoint(conditions as Weather.CurrentConditions or Null) as Lang.Float or Null {
