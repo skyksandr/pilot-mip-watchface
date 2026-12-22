@@ -36,6 +36,7 @@ class AnalogView extends WatchUi.WatchFace {
     private const SECOND_TAIL = 22;
     private const PIVOT_R = 11;
     private const PIVOT_INNER_R = 4;
+    private const HAND_COLOR = 0xFFFFFF;
     private const HAND_BASE_INSET = 4;
     private const CUTOUT_GAP = 5;
     private const TICK_OUTER_INSET = 0;
@@ -175,8 +176,8 @@ class AnalogView extends WatchUi.WatchFace {
         var hourAngle = hourFloat / 12.0 * 2.0 * Math.PI;
         var minuteAngle = clockTime.min / 60.0 * 2.0 * Math.PI;
 
-        drawHand(dc, hourAngle, _radius * 0.55, 14, Graphics.COLOR_WHITE, Graphics.COLOR_BLACK);
-        drawHand(dc, minuteAngle, _radius * 0.82, 10, Graphics.COLOR_WHITE, Graphics.COLOR_BLACK);
+        drawHand(dc, hourAngle, _radius * 0.60, 14);
+        drawHand(dc, minuteAngle, _radius * 0.84, 10);
 
         drawAltTimezone(dc, clockTime);
     }
@@ -1140,63 +1141,59 @@ class AnalogView extends WatchUi.WatchFace {
         }
     }
 
+    // The slot is left unpainted rather than filled, so the dial shows through.
+    // Pieces overlap by 1px to avoid anti-aliasing seams.
     private function drawHand(
         dc as Graphics.Dc,
         angle as Lang.Float,
         length as Lang.Float,
-        widest as Lang.Number,
-        fillColor as Lang.Number,
-        cutoutColor as Lang.Number
+        widest as Lang.Number
     ) as Void {
         var s = Math.sin(angle);
         var c = Math.cos(angle);
 
         var hw = widest / 2.0;
-        var bw = widest * 0.10;
-        var shoulderY = -length * 0.75;
-        var baseY = (PIVOT_R - HAND_BASE_INSET).toFloat();
+        var bw = widest * 0.16;
+        var cut = widest * 0.15;
+        var base = -(PIVOT_R - HAND_BASE_INSET).toFloat();
+        var shoulder = length * 0.75;
+        var slotFrom = (PIVOT_R + CUTOUT_GAP).toFloat();
+        var slotTo = length * 0.65;
+        var slope = (hw - bw) / (shoulder - base);
+        var wFrom = bw + slope * (slotFrom - base);
+        var wTo = bw + slope * (slotTo - base);
 
-        var outer = [
-            [ 0.0,  -length],
-            [  hw,   shoulderY],
-            [  bw,   baseY],
-            [ -bw,   baseY],
-            [ -hw,   shoulderY]
-        ];
-
-        var cw = widest * 0.30;
-        var cTop = -length * 0.65;
-        var cBot = -(PIVOT_R + CUTOUT_GAP).toFloat();
-        var cHw = cw / 2.0;
-
-        var inner = [
-            [-cHw, cTop],
-            [ cHw, cTop],
-            [ cHw, cBot],
-            [-cHw, cBot]
-        ];
-
-        dc.setColor(fillColor, Graphics.COLOR_TRANSPARENT);
-        dc.fillPolygon(rotatePoly(outer, s, c));
-
-        dc.setColor(cutoutColor, Graphics.COLOR_TRANSPARENT);
-        dc.fillPolygon(rotatePoly(inner, s, c));
+        dc.setAntiAlias(true);
+        dc.setColor(HAND_COLOR, Graphics.COLOR_TRANSPARENT);
+        // Points are [distance from the axis, sideways offset].
+        fillHandPoly(dc, s, c, [[base, -bw], [slotFrom, -wFrom], [slotFrom, wFrom], [base, bw]]);
+        fillHandPoly(dc, s, c, [
+            [slotTo, -wTo], [shoulder, -hw], [length, 0.0], [shoulder, hw], [slotTo, wTo]
+        ]);
+        for (var side = -1; side <= 1; side += 2) {
+            fillHandPoly(dc, s, c, [
+                [slotFrom - 1, side * cut],
+                [slotFrom - 1, side * (wFrom - slope)],
+                [slotTo + 1, side * (wTo + slope)],
+                [slotTo + 1, side * cut]
+            ]);
+        }
+        dc.setAntiAlias(false);
     }
 
-    private function rotatePoly(
-        local as Lang.Array,
+    private function fillHandPoly(
+        dc as Graphics.Dc,
         s as Lang.Float,
-        c as Lang.Float
-    ) as Lang.Array {
+        c as Lang.Float,
+        local as Lang.Array
+    ) as Void {
         var n = local.size();
         var poly = new [n];
         for (var i = 0; i < n; i++) {
-            var px = local[i][0];
-            var py = local[i][1];
-            var rx = px * c - py * s;
-            var ry = px * s + py * c;
-            poly[i] = [(_cx + rx).toNumber(), (_cy + ry).toNumber()];
+            var along = local[i][0];
+            var side = local[i][1];
+            poly[i] = [_cx + s * along + c * side, _cy - c * along + s * side];
         }
-        return poly;
+        dc.fillPolygon(poly);
     }
 }
