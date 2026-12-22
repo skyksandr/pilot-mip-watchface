@@ -76,11 +76,12 @@ class AnalogView extends WatchUi.WatchFace {
     private const SUN_NIGHT_COLOR = 0x5555FF;
     private const SUN_UNKNOWN_COLOR = 0x555555;
     private const BB_ARC_START = 76.25;
-    // 20% per segment, from empty (bottom) to full (top).
-    private const BB_COLORS = [0xFF0000, 0xFF5500, 0xFFAA00, 0x55AA00, 0x00AA00];
+    // 20% per segment from the bottom up, red (drained) to yellow (fresh).
+    // Segments above the level use the dim set.
+    private const BB_COLORS = [0xFF0000, 0xFF5500, 0xFFAA00, 0xFFFF00, 0xFFFF55];
+    private const BB_DIM_COLORS = [0x550000, 0x550000, 0x555500, 0x555500, 0x555500];
     private const ROW_PRESSURE_Y = 53;
     private const ROW_WIND_Y = 68;
-    private const DEW_COLOR = 0x55AAFF;
     private const HEADING_STEP = 10;
     private const WIND_RELATIVE_COLOR = 0x00AAFF;
     private const ARROW_COLOR = 0xAAAAAA;
@@ -201,7 +202,6 @@ class AnalogView extends WatchUi.WatchFace {
         drawIndicators(dc);
         drawSunIndicator(dc, clockTime);
         drawBodyBatteryArc(dc);
-        drawDewPoint(dc);
         drawPressure(dc);
         drawWind(dc);
         drawDigitalTime(dc, clockTime);
@@ -626,45 +626,16 @@ class AnalogView extends WatchUi.WatchFace {
         dc.setPenWidth(SUN_ARC_PEN);
         for (var i = 0; i < n; i++) {
             var segEnd = arcEnd - i * pitch;
-            drawArcSegment(
-                dc, segEnd - (pitch - SUN_ARC_GAP), segEnd,
-                (level != null) ? BB_COLORS[i] : SUN_UNKNOWN_COLOR
-            );
+            var color = SUN_UNKNOWN_COLOR;
+            if (level != null) {
+                color = (level > i * 100 / n) ? BB_COLORS[i] : BB_DIM_COLORS[i];
+            }
+            drawArcSegment(dc, segEnd - (pitch - SUN_ARC_GAP), segEnd, color);
         }
         dc.setPenWidth(1);
         if (level != null) {
             drawArcMarker(dc, arcEnd - SUN_ARC_SPAN * level / 100.0);
         }
-    }
-
-    private function drawDewPoint(dc as Graphics.Dc) as Void {
-        var dew = getDewPoint(Weather.getCurrentConditions());
-        if (dew == null) { return; }
-
-        var iconX = _cx + 59;
-        var rowY = _cy - 30;
-        dc.setColor(DEW_COLOR, Graphics.COLOR_TRANSPARENT);
-        dc.fillCircle(iconX, rowY + 1, 3);
-        dc.fillPolygon([[iconX - 3, rowY], [iconX, rowY - 6], [iconX + 3, rowY]]);
-        dc.drawText(
-            _cx + 74, rowY,
-            Graphics.FONT_XTINY,
-            Math.round(dew).toNumber().toString() + "°",
-            Graphics.TEXT_JUSTIFY_LEFT | Graphics.TEXT_JUSTIFY_VCENTER
-        );
-    }
-
-    private function getDewPoint(conditions as Weather.CurrentConditions or Null) as Lang.Float or Null {
-        if (conditions == null || conditions.temperature == null) { return null; }
-        if ((conditions has :dewPoint) && conditions.dewPoint != null) {
-            return conditions.dewPoint;
-        }
-        var rh = conditions.relativeHumidity;
-        if (rh == null || rh <= 0) { return null; }
-        // Magnus formula.
-        var t = conditions.temperature.toFloat();
-        var g = Math.ln(rh / 100.0) + 17.62 * t / (243.12 + t);
-        return (243.12 * g / (17.62 - g)).toFloat();
     }
 
     // Aviation style: direction the wind blows from, speed in knots. The arrow
