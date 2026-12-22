@@ -509,8 +509,8 @@ class AnalogView extends WatchUi.WatchFace {
             if (imRatio > 1.0) { imRatio = 1.0; }
         }
 
-        drawArcBar(dc, 256.25, 55.0, 96, 5, 11, recRatio, false, 0xAAAAAA);
-        drawArcBar(dc, 103.75, 55.0, 96, 5, 11, imRatio, true, 0xAAAAAA);
+        drawArcBar(dc, 256.25, 55.0, 102, recRatio, false);
+        drawArcBar(dc, 103.75, 55.0, 102, imRatio, true);
     }
 
     private function drawArcBar(
@@ -518,60 +518,92 @@ class AnalogView extends WatchUi.WatchFace {
         centerClockDeg as Lang.Float,
         spanDeg as Lang.Float,
         radius as Lang.Number,
-        halfH as Lang.Number,
-        segCount as Lang.Number,
         fillRatio as Lang.Float,
-        fillFromEnd as Lang.Boolean,
-        emptyColor as Lang.Number
+        fillFromEnd as Lang.Boolean
     ) as Void {
         var startDeg = centerClockDeg - spanDeg / 2.0;
-        var pitch = spanDeg / segCount;
-        var halfW = pitch * 0.15;
-        var rOuter = radius + halfH;
-        var rInner = radius - halfH;
-        var filled = (fillRatio * segCount).toNumber();
+        var endDeg = centerClockDeg + spanDeg / 2.0;
+        var fillSpan = spanDeg * fillRatio;
+        var fillStart = fillFromEnd ? endDeg - fillSpan : startDeg;
+        var fillEnd = fillFromEnd ? endDeg : startDeg + fillSpan;
 
-        for (var i = 0; i < segCount; i++) {
-            var segCenterDeg = startDeg + (i + 0.5) * pitch;
-            var a1 = (segCenterDeg - halfW) * Math.PI / 180.0;
-            var a2 = (segCenterDeg + halfW) * Math.PI / 180.0;
-            var s1 = Math.sin(a1);
-            var c1 = Math.cos(a1);
-            var s2 = Math.sin(a2);
-            var c2 = Math.cos(a2);
-
-            var idx = fillFromEnd ? (segCount - 1 - i) : i;
-            var color;
-            if (idx < filled) {
-                var t = (segCount > 1) ? idx.toFloat() / (segCount - 1).toFloat() : 0.0;
-                color = gradientColor(t);
-            } else {
-                color = emptyColor;
-            }
-            dc.setColor(color, Graphics.COLOR_TRANSPARENT);
-            dc.fillPolygon([
-                [(_cx + s1 * rOuter).toNumber(), (_cy - c1 * rOuter).toNumber()],
-                [(_cx + s2 * rOuter).toNumber(), (_cy - c2 * rOuter).toNumber()],
-                [(_cx + s2 * rInner).toNumber(), (_cy - c2 * rInner).toNumber()],
-                [(_cx + s1 * rInner).toNumber(), (_cy - c1 * rInner).toNumber()]
-            ]);
+        if (fillEnd - fillStart > 0.01) {
+            dc.setPenWidth(3);
+            dc.setColor(0xFF5500, Graphics.COLOR_TRANSPARENT);
+            drawClockArc(dc, radius, fillStart, fillEnd);
+            dc.setPenWidth(1);
+            dc.setColor(0xAA5500, Graphics.COLOR_TRANSPARENT);
+            drawClockArc(dc, radius - 1, fillStart, fillEnd);
         }
+
+        var sectors = 5;
+        var subTicks = 4;
+        var tickBase = radius - 8;
+        var shortLen = 4;
+        var medLen = 8;
+        var longLen = 14;
+
+        for (var s = 0; s < sectors; s++) {
+            for (var k = 1; k <= subTicks; k++) {
+                var t = (s + k.toFloat() / (subTicks + 1)) / sectors;
+                drawRadialTickFromBase(dc, startDeg + spanDeg * t, tickBase, shortLen, 0xAAAAAA);
+            }
+        }
+
+        for (var i = 1; i < sectors; i++) {
+            drawShadowedTickFromBase(dc, startDeg + spanDeg * i / sectors, tickBase, medLen);
+        }
+        drawShadowedTickFromBase(dc, startDeg, tickBase, longLen);
+        drawShadowedTickFromBase(dc, endDeg, tickBase, longLen);
     }
 
-    private function gradientColor(t as Lang.Float) as Lang.Number {
-        if (t < 0.0) { t = 0.0; }
-        if (t > 1.0) { t = 1.0; }
-        var r = 255;
-        var g = (170.0 * (1.0 - t)).toNumber();
-        var b = 0;
-        return (quantizeMip(r) << 16) | (quantizeMip(g) << 8) | quantizeMip(b);
+    private function drawClockArc(
+        dc as Graphics.Dc,
+        radius as Lang.Number,
+        startClockDeg as Lang.Float,
+        endClockDeg as Lang.Float
+    ) as Void {
+        var startMath = wrapDeg(90.0 - startClockDeg);
+        var endMath = wrapDeg(90.0 - endClockDeg);
+        dc.drawArc(_cx, _cy, radius, Graphics.ARC_CLOCKWISE, startMath, endMath);
     }
 
-    private function quantizeMip(v as Lang.Number) as Lang.Number {
-        if (v < 0x2A) { return 0x00; }
-        if (v < 0x80) { return 0x55; }
-        if (v < 0xD5) { return 0xAA; }
-        return 0xFF;
+    private function drawRadialTickFromBase(
+        dc as Graphics.Dc,
+        clockDeg as Lang.Float,
+        baseRadius as Lang.Number,
+        length as Lang.Number,
+        color as Lang.Number
+    ) as Void {
+        var a = clockDeg * Math.PI / 180.0;
+        var s = Math.sin(a);
+        var c = Math.cos(a);
+        dc.setColor(color, Graphics.COLOR_TRANSPARENT);
+        dc.drawLine(
+            _cx + s * baseRadius, _cy - c * baseRadius,
+            _cx + s * (baseRadius + length), _cy - c * (baseRadius + length)
+        );
+    }
+
+    private function drawShadowedTickFromBase(
+        dc as Graphics.Dc,
+        clockDeg as Lang.Float,
+        baseRadius as Lang.Number,
+        length as Lang.Number
+    ) as Void {
+        var a = clockDeg * Math.PI / 180.0;
+        var s = Math.sin(a);
+        var c = Math.cos(a);
+        var x1 = _cx + s * baseRadius;
+        var y1 = _cy - c * baseRadius;
+        var x2 = _cx + s * (baseRadius + length);
+        var y2 = _cy - c * (baseRadius + length);
+
+        dc.setColor(0x000000, Graphics.COLOR_TRANSPARENT);
+        dc.drawLine(x1 - c, y1 - s, x2 - c, y2 - s);
+        dc.drawLine(x1 + c, y1 + s, x2 + c, y2 + s);
+        dc.setColor(0xFFFFFF, Graphics.COLOR_TRANSPARENT);
+        dc.drawLine(x1, y1, x2, y2);
     }
 
     private function getRecoveryHours() as Lang.Numeric or Null {
