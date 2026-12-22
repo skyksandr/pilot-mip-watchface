@@ -79,6 +79,8 @@ class AnalogView extends WatchUi.WatchFace {
     // Segments above the level use the dim set.
     private const BB_COLORS = [0xFF0000, 0xFF5500, 0xFFAA00, 0xFFFF00, 0xFFFF55];
     private const BB_DIM_COLORS = [0x550000, 0x550000, 0x555500, 0x555500, 0x555500];
+    private const RING_COLOR = 0xAA0000;
+    private const UV_MAX = 11;
     private const ARROW_W = 14;
     private const UNIT_COLOR = 0xAAAAAA;
     private const ROW_PRESSURE_Y = 43;
@@ -485,7 +487,7 @@ class AnalogView extends WatchUi.WatchFace {
     private function drawIndicators(dc as Graphics.Dc) as Void {
         var hr = getHeartRate();
         var stress = getStressLevel();
-        var battery = Math.round(System.getSystemStats().battery).toNumber();
+        var uv = getUvIndex();
 
         var leftCx = _cx - 52;
         var rightCx = _cx + 52;
@@ -496,8 +498,8 @@ class AnalogView extends WatchUi.WatchFace {
         drawIndicatorBackground(dc, leftCx, indCy, indR);
         drawIndicatorBackground(dc, rightCx, indCy, indR);
 
-        drawRingIndicator(dc, leftCx, indCy, indR, stress);
-        drawRingIndicator(dc, rightCx, indCy, indR, battery);
+        drawRingIndicator(dc, leftCx, indCy, indR, stress, RING_COLOR);
+        drawRingIndicator(dc, rightCx, indCy, indR, (uv != null) ? uv * 100 / UV_MAX : null, uvColor(uv));
 
         drawHeartIcon(dc, leftCx, indCy - 8);
         if (hr != null && hr > 0) {
@@ -510,12 +512,18 @@ class AnalogView extends WatchUi.WatchFace {
             );
         }
 
-        drawBatteryIcon(dc, rightCx, indCy - 8);
+        dc.setColor(0xAAAAAA, Graphics.COLOR_TRANSPARENT);
+        dc.drawText(
+            rightCx, indCy - 8,
+            Graphics.FONT_XTINY,
+            "UV",
+            Graphics.TEXT_JUSTIFY_CENTER | Graphics.TEXT_JUSTIFY_VCENTER
+        );
         dc.setColor(Graphics.COLOR_WHITE, Graphics.COLOR_TRANSPARENT);
         dc.drawText(
             rightCx, indCy + 8,
             Graphics.FONT_XTINY,
-            battery.toString(),
+            (uv != null) ? uv.toString() : "--",
             Graphics.TEXT_JUSTIFY_CENTER | Graphics.TEXT_JUSTIFY_VCENTER
         );
     }
@@ -531,11 +539,21 @@ class AnalogView extends WatchUi.WatchFace {
         ]);
     }
 
-    private function drawBatteryIcon(dc as Graphics.Dc, cx as Lang.Number, cy as Lang.Number) as Void {
-        dc.setColor(0xAAAAAA, Graphics.COLOR_TRANSPARENT);
-        dc.setPenWidth(1);
-        dc.drawRectangle(cx - 6, cy - 3, 12, 6);
-        dc.fillRectangle(cx + 6, cy - 2, 2, 4);
+    private function getUvIndex() as Lang.Number or Null {
+        var conditions = Weather.getCurrentConditions();
+        if (conditions == null || !(conditions has :uvIndex) || conditions.uvIndex == null) {
+            return null;
+        }
+        return Math.round(conditions.uvIndex).toNumber();
+    }
+
+    // WHO exposure categories: low, moderate, high, very high, extreme.
+    private function uvColor(uv as Lang.Number or Null) as Lang.Number {
+        if (uv == null || uv <= 2) { return 0x00AA00; }
+        if (uv <= 5) { return 0xFFFF00; }
+        if (uv <= 7) { return 0xFF5500; }
+        if (uv <= 10) { return 0xFF0000; }
+        return 0xAA00FF;
     }
 
     private function drawClockArc(
@@ -980,7 +998,8 @@ class AnalogView extends WatchUi.WatchFace {
         cx as Lang.Number,
         cy as Lang.Number,
         r as Lang.Number,
-        value as Lang.Number or Null
+        value as Lang.Number or Null,
+        color as Lang.Number
     ) as Void {
         var total = 16;
         var filled = 0;
@@ -1002,7 +1021,7 @@ class AnalogView extends WatchUi.WatchFace {
 
             var done = i < filled;
             dc.setPenWidth(done ? 2 : 1);
-            dc.setColor(done ? 0xAA0000 : 0x555555, Graphics.COLOR_TRANSPARENT);
+            dc.setColor(done ? color : 0x555555, Graphics.COLOR_TRANSPARENT);
             dc.drawArc(cx, cy, r, Graphics.ARC_CLOCKWISE, startMath, endMath);
         }
         dc.setPenWidth(1);
