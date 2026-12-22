@@ -52,14 +52,14 @@ Single-buffer rendering pattern:
 - `onUpdate` (called once per minute by the system) re-renders the entire static face — chapter ring, ticks, complications, hour & minute hands, alt-timezone hand — into the buffer, then blits to the screen and overlays the second hand.
 - `onPartialUpdate` (called every second; runs under a tight watchdog ~30 ms) sets a clip rect around the second hand's old + new positions, blits the buffer in that clip, redraws second hand and pivot. Nothing else happens here. **Anything heavy in this path will trip the watchdog.**
 
-`renderFace` order: day/night background → chapter ring (24h ticks + digits) → steps arc + label → weekdays → weather → side segment indicators → round HR/BB indicators → brand label → hour/minute hands → alt-timezone hand. Pivot is drawn last on top in `onUpdate` (outside the buffer).
+`renderFace` order: day/night background → chapter ring (24h ticks + digits) → steps arc + label → weekdays → weather → intensity-minutes bar → round HR/BB indicators → sunrise/sunset arc → brand label → hour/minute hands → alt-timezone hand. Pivot is drawn last on top in `onUpdate` (outside the buffer).
 
 ## Quirks worth remembering
 
 - **VectorFont**: `Graphics.getVectorFontNames` is not available on this device (compile error — undefined symbol). Each `getVectorFont` call must be wrapped in `try/catch` because the device throws on unknown face/size combos. Empirically, `RobotoCondensedRegular` at size 22 works for the weekday letters; `VeneerLight` at size 7 works for the brand label. Other faces/sizes either return null or throw — search for them via `loadVectorFontOrNull` if needed. There is no public API to list installed fonts.
 - **Custom TTF as VectorFont resource is not supported** by the SDK 9.1.0 resource compiler — `<font filename="*.ttf">` parses the file as Garmin's bitmap `.fnt` format and fails. Vector fonts must be loaded via `Graphics.getVectorFont` from the device's pre-installed font set.
 - **MIP palette stippling**: per-pixel `drawPoint` over the day sector trips the watchdog even in `onUpdate`. The current "lighter than black" effect is built by filling pies in `DAY_BG_COLOR` and then erasing every other horizontal row to black with `drawLine` (cheap; ~130 lines). See `fillDayStipple`.
-- **Sun computation is cached per day**: `ensureSunCache` in `drawDayNightBackground` keys on `Time.now().value() / 86400`, so `Weather.getSunrise/Sunset`, `Position.getInfo`, `Gregorian.info` are called at most once per day.
+- **Sun times are cached per hour + timezone**: `updateSunTimes` feeds the left-hand 24h arc (`drawSunIndicator`). Location comes from `Weather.getCurrentConditions().observationLocationPosition`, falling back to `Activity.getActivityInfo().currentLocation`, so no `Positioning` permission is needed. Without a location the arc is plain grey.
 - **Brand font cached in `onLayout`**: don't add `getVectorFont` calls to the per-minute hot path.
 - **Sensor sample reads are sparse**: `getHeartRate / getStressLevel / getBodyBatteryLevel` use `firstValidSample` which scans up to 10 history samples to skip null values between measurements.
 - **`getVectorFontNames` is not callable** on this device (referencing it fails to compile); enumerate by trying known face names instead.
@@ -76,7 +76,7 @@ Single-buffer rendering pattern:
 
 - On-device: `AnalogApp.getSettingsView()` returns a `Menu2` (`Settings.mc`). Becomes available in the watch menu only after the watchface is **applied** (not visible from the install/preview screen). Also requires `resources/settings/settings.xml` to be present.
 - Mobile: `resources/settings/settings.xml` declares the same properties for Garmin Connect Mobile.
-- Properties are declared in `resources/settings/properties.xml` (`altHandEnabled`, `altHandOffsetMin` in minutes).
+- Properties are declared in `resources/settings/properties.xml` (`altHandEnabled`, `altHandOffsetMin` in minutes). Defaults: enabled, UTC+3 (Moscow). Values stored on the device override changed defaults, so rename the key when a new default must take effect.
 
 ## Resources layout
 
@@ -89,6 +89,6 @@ resources/
 
 ## Known limitations / not implemented
 
-- Training Readiness is not exposed by the public CIQ API. Available via Complications: `RECOVERY_TIME` (number of hours), `TRAINING_STATUS` (categorical string). The recovery-time arc bar uses the former.
+- Training Readiness is not exposed by the public CIQ API. Available via Complications: `RECOVERY_TIME` (number of hours), `TRAINING_STATUS` (categorical string). Neither is used now; reading them needs the `ComplicationSubscriber` permission.
 - Next-alarm time and active timer are not exposed by the public API. Only `DeviceSettings.alarmCount` is.
 - Alt-timezone list is hard-coded in `Settings.mc` (`OFFSETS` array, in minutes). The user's configured world-clock zones are not accessible from a watchface.

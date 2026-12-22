@@ -41,6 +41,8 @@ class AnalogView extends WatchUi.WatchFace {
     private const CUTOUT_GAP = 5;
     private const TICK_OUTER_INSET = 0;
     private const TICK_TRACK_WIDTH = 10;
+    private const MINUTE_TICK_LEN = 5;
+    private const MINUTE_TICK_COLOR = 0xAAAAAA;
     private const NIGHT_BG_COLOR = 0x000000;
     private const ALT_MARKER_COLOR = 0xFF8800;
     private const STEPS_ARC_R = 100;
@@ -406,8 +408,14 @@ class AnalogView extends WatchUi.WatchFace {
         var rOuter = _radius - TICK_OUTER_INSET;
         var rInner = rOuter - TICK_TRACK_WIDTH;
 
-        dc.setColor(Graphics.COLOR_WHITE, Graphics.COLOR_TRANSPARENT);
         dc.setPenWidth(1);
+        for (var m = 0; m < 60; m++) {
+            // Hour marks are drawn below; 59/1 and 29/31 would touch the "12" and the date block.
+            if (m % 5 == 0 || m == 59 || m == 1 || m == 29 || m == 31) { continue; }
+            drawRadialTickFromBase(dc, m * 6.0, rOuter - MINUTE_TICK_LEN, MINUTE_TICK_LEN, MINUTE_TICK_COLOR);
+        }
+
+        dc.setColor(Graphics.COLOR_WHITE, Graphics.COLOR_TRANSPARENT);
 
         var rDigitVertical = 121;
         var rDigitHorizontal = 116;
