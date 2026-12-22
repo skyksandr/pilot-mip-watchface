@@ -76,7 +76,7 @@ Single-buffer rendering pattern:
 
 - On-device: `AnalogApp.getSettingsView()` returns a `Menu2` (`Settings.mc`). Becomes available in the watch menu only after the watchface is **applied** (not visible from the install/preview screen). Also requires `resources/settings/settings.xml` to be present.
 - Mobile: `resources/settings/settings.xml` declares the same properties for Garmin Connect Mobile.
-- Properties are declared in `resources/settings/properties.xml` (`altTzEnabled`, `altTzOffsetUtc` in minutes).
+- Properties are declared in `resources/settings/properties.xml` (`altHandEnabled`, `altHandOffsetMin` in minutes).
 
 ## Resources layout
 

@@ -21,13 +21,13 @@ function formatOffset(minutes as Lang.Number) as Lang.String {
 }
 
 function getEnabledProp() as Lang.Boolean {
-    var v = Application.Properties.getValue("altTzEnabled");
-    return v != null ? v : false;
+    var v = Application.Properties.getValue("altHandEnabled");
+    return v != null ? v : true;
 }
 
 function getOffsetProp() as Lang.Number {
-    var v = Application.Properties.getValue("altTzOffsetUtc");
-    return v != null ? v : 0;
+    var v = Application.Properties.getValue("altHandOffsetMin");
+    return v != null ? v : 180;
 }
 
 class SettingsView extends WatchUi.Menu2 {
@@ -39,7 +39,7 @@ class SettingsView extends WatchUi.Menu2 {
         addItem(new WatchUi.ToggleMenuItem(
             "Alt Timezone",
             null,
-            "altTzEnabled",
+            "altHandEnabled",
             getEnabledProp(),
             null
         ));
@@ -47,7 +47,7 @@ class SettingsView extends WatchUi.Menu2 {
         _offsetItem = new WatchUi.MenuItem(
             "UTC Offset",
             formatOffset(getOffsetProp()),
-            "altTzOffsetUtc",
+            "altHandOffsetMin",
             null
         );
         addItem(_offsetItem);
@@ -66,10 +66,10 @@ class SettingsDelegate extends WatchUi.Menu2InputDelegate {
 
     function onSelect(item as WatchUi.MenuItem) as Void {
         var id = item.getId();
-        if (id.equals("altTzEnabled")) {
+        if (id.equals("altHandEnabled")) {
             var toggle = item as WatchUi.ToggleMenuItem;
-            Application.Properties.setValue("altTzEnabled", toggle.isEnabled());
-        } else if (id.equals("altTzOffsetUtc")) {
+            Application.Properties.setValue("altHandEnabled", toggle.isEnabled());
+        } else if (id.equals("altHandOffsetMin")) {
             WatchUi.pushView(
                 new OffsetMenu(),
                 new OffsetMenuDelegate(),
@@ -100,7 +100,7 @@ class OffsetMenuDelegate extends WatchUi.Menu2InputDelegate {
     }
 
     function onSelect(item as WatchUi.MenuItem) as Void {
-        Application.Properties.setValue("altTzOffsetUtc", item.getId() as Lang.Number);
+        Application.Properties.setValue("altHandOffsetMin", item.getId() as Lang.Number);
         WatchUi.popView(WatchUi.SLIDE_RIGHT);
     }
 }

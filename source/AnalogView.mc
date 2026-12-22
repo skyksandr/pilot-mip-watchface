@@ -93,7 +93,11 @@ class AnalogView extends WatchUi.WatchFace {
         }
     }
 
-    function onShow() as Void {}
+    // Returning from the on-device settings menu lands here.
+    function onShow() as Void {
+        invalidateBuffer();
+    }
+
     function onHide() as Void {}
 
     function invalidateBuffer() as Void {

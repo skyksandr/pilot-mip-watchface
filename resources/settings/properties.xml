@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <properties>
-    <property id="altTzEnabled" type="boolean">false</property>
-    <property id="altTzOffsetUtc" type="number">0</property>
+    <property id="altHandEnabled" type="boolean">true</property>
+    <property id="altHandOffsetMin" type="number">180</property>
 </properties>
