@@ -49,6 +49,7 @@ class AnalogView extends WatchUi.WatchFace {
     private const MINUTE_TICK_COLOR = 0xAAAAAA;
     private const NIGHT_BG_COLOR = 0x000000;
     private const ALT_MARKER_COLOR = 0xFF8800;
+    private const ALT_MARKER_TIP_R = 114;
     private const STEPS_ARC_R = 100;
     private const STEPS_NUM_DASHES = 11;
     private const STEPS_DASH_RATIO = 0.65;
@@ -348,32 +349,14 @@ class AnalogView extends WatchUi.WatchFace {
         var s = Math.sin(altAngle);
         var c = Math.cos(altAngle);
 
-        var rTip = 80;
-        var rChevron = rTip - 5;
-        var armLen = 5.0;
-        var armAngleRad = 35.0 * Math.PI / 180.0;
-        var armCos = Math.cos(armAngleRad);
-        var armSin = Math.sin(armAngleRad);
-
+        // Triangle on the rim pointing inward; the black one behind separates it
+        // from the ticks and digits it passes over.
+        dc.setAntiAlias(true);
+        dc.setColor(NIGHT_BG_COLOR, Graphics.COLOR_TRANSPARENT);
+        fillHandPoly(dc, s, c, [[_radius, -9.0], [ALT_MARKER_TIP_R - 4, 0.0], [_radius, 9.0]]);
         dc.setColor(ALT_MARKER_COLOR, Graphics.COLOR_TRANSPARENT);
-        dc.setPenWidth(2);
-        dc.drawLine(_cx, _cy, _cx + s * rTip, _cy - c * rTip);
-
-        var apexX = _cx + s * rChevron;
-        var apexY = _cy - c * rChevron;
-        var inwardX = -s;
-        var inwardY = c;
-        var tangX = c;
-        var tangY = s;
-
-        var arm1X = apexX + (armCos * inwardX + armSin * tangX) * armLen;
-        var arm1Y = apexY + (armCos * inwardY + armSin * tangY) * armLen;
-        var arm2X = apexX + (armCos * inwardX - armSin * tangX) * armLen;
-        var arm2Y = apexY + (armCos * inwardY - armSin * tangY) * armLen;
-
-        dc.drawLine(apexX, apexY, arm1X, arm1Y);
-        dc.drawLine(apexX, apexY, arm2X, arm2Y);
-        dc.setPenWidth(1);
+        fillHandPoly(dc, s, c, [[_radius, -6.0], [ALT_MARKER_TIP_R, 0.0], [_radius, 6.0]]);
+        dc.setAntiAlias(false);
     }
 
     private function drawSteps(dc as Graphics.Dc) as Void {
