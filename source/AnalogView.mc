@@ -27,6 +27,9 @@ class AnalogView extends WatchUi.WatchFace {
     private var _stepsIcon as WatchUi.BitmapResource or Null = null;
     private var _weekdayFont as Graphics.VectorFont or Null = null;
 
+    private var _awake as Lang.Boolean = true;
+    // Watch heading in HEADING_STEP units, null when asleep or unknown.
+    private var _headingStep as Lang.Number or Null = null;
     private var _sunLocation as Position.Location or Null = null;
     private var _sunCacheKey as Lang.Number = -1;
     private var _sunriseHour as Lang.Float = 0.0;
@@ -76,6 +79,9 @@ class AnalogView extends WatchUi.WatchFace {
     private const SPREAD_FOG = 3.0;
     private const SPREAD_CAUTION = 5.0;
     private const DEW_COLOR = 0x55AAFF;
+    private const HEADING_STEP = 10;
+    private const WIND_RELATIVE_COLOR = 0x00AAFF;
+    private const ARROW_COLOR = 0xAAAAAA;
     private const TREND_WINDOW_SEC = 10800;
 
     function initialize() {
@@ -122,11 +128,13 @@ class AnalogView extends WatchUi.WatchFace {
     }
 
     function onEnterSleep() as Void {
+        _awake = false;
         _lastSecBbox = null;
         WatchUi.requestUpdate();
     }
 
     function onExitSleep() as Void {
+        _awake = true;
         _lastSecBbox = null;
         WatchUi.requestUpdate();
     }
@@ -138,7 +146,9 @@ class AnalogView extends WatchUi.WatchFace {
         dc.clearClip();
 
         if (_offscreen != null) {
-            if (_lastRenderedMin != clockTime.min) {
+            var headingStep = readHeadingStep();
+            if (_lastRenderedMin != clockTime.min || _headingStep != headingStep) {
+                _headingStep = headingStep;
                 renderFace(_offscreen.getDc(), clockTime, info);
                 _lastRenderedMin = clockTime.min;
             }
@@ -150,6 +160,15 @@ class AnalogView extends WatchUi.WatchFace {
         drawSecond(dc, clockTime.sec);
         _lastSecBbox = secondHandBbox(clockTime.sec);
         drawCenterCap(dc);
+    }
+
+    // Asleep the face redraws once a minute, so a heading would go stale: null.
+    private function readHeadingStep() as Lang.Number or Null {
+        if (!_awake) { return null; }
+        var info = Activity.getActivityInfo();
+        if (info == null || info.currentHeading == null) { return null; }
+        var deg = wrapDeg((info.currentHeading * 180.0 / Math.PI).toFloat());
+        return Math.round(deg / HEADING_STEP).toNumber() % (360 / HEADING_STEP);
     }
 
     function onPartialUpdate(dc as Graphics.Dc) as Void {
@@ -668,7 +687,8 @@ class AnalogView extends WatchUi.WatchFace {
     }
 
     // Aviation style: direction the wind blows from, speed in knots. The arrow
-    // points where the wind is going.
+    // points where the wind is going: relative to the watch when the compass
+    // heading is known, otherwise north-up in a different color.
     private function drawWind(dc as Graphics.Dc) as Void {
         var conditions = Weather.getCurrentConditions();
         if (conditions == null || conditions.windSpeed == null || conditions.windBearing == null) {
@@ -680,13 +700,19 @@ class AnalogView extends WatchUi.WatchFace {
         var text = (knots == 0)
             ? "CALM"
             : (bearing == 0 ? 360 : bearing).format("%03d") + "° " + knots.toString() + "kt";
-        drawArrowRow(dc, _cy + 56, text, (knots == 0) ? null : bearing + 180.0);
+        var arrowDeg = (knots == 0) ? null : bearing + 180.0;
+        var color = ARROW_COLOR;
+        if (arrowDeg != null && _headingStep != null) {
+            arrowDeg -= _headingStep * HEADING_STEP;
+            color = WIND_RELATIVE_COLOR;
+        }
+        drawArrowRow(dc, _cy + 56, text, arrowDeg, color);
     }
 
     private function drawPressure(dc as Graphics.Dc) as Void {
         var qnh = getSeaLevelPressure();
         if (qnh == null) {
-            drawArrowRow(dc, _cy + 71, "----", null);
+            drawArrowRow(dc, _cy + 71, "----", null, ARROW_COLOR);
             return;
         }
         // QNH is always rounded down.
@@ -699,23 +725,29 @@ class AnalogView extends WatchUi.WatchFace {
             if (trend >= 1.0) { arrowDeg = (trend >= 3.0) ? 0.0 : 45.0; }
             if (trend <= -1.0) { arrowDeg = (trend <= -3.0) ? 180.0 : 135.0; }
         }
-        drawArrowRow(dc, _cy + 71, text, arrowDeg);
+        drawArrowRow(dc, _cy + 71, text, arrowDeg, ARROW_COLOR);
     }
 
     // In pascals.
     private function getSeaLevelPressure() as Lang.Numeric or Null {
         var info = Activity.getActivityInfo();
-        if (info != null && info.meanSeaLevelPressure != null) {
+        if (info != null && isPlausibleQnh(info.meanSeaLevelPressure)) {
             return info.meanSeaLevelPressure;
         }
         try {
             var id = new Complications.Id(Complications.COMPLICATION_TYPE_SEA_LEVEL_PRESSURE);
             var value = Complications.getComplication(id).value;
-            if (value instanceof Lang.Number || value instanceof Lang.Float) { return value; }
+            if (isPlausibleQnh(value)) { return value as Lang.Numeric; }
         } catch (e) {
             // The complication is not available on this firmware.
         }
         return null;
+    }
+
+    // World records are about 870 and 1085 hPa; an uncalibrated sensor can be far off.
+    private function isPlausibleQnh(value) as Lang.Boolean {
+        return (value instanceof Lang.Number || value instanceof Lang.Float)
+            && value > 87000 && value < 109000;
     }
 
     // hPa change over about 3 hours. The history is measured at the watch, so
@@ -749,7 +781,8 @@ class AnalogView extends WatchUi.WatchFace {
         dc as Graphics.Dc,
         y as Lang.Number,
         text as Lang.String,
-        arrowDeg as Lang.Float or Null
+        arrowDeg as Lang.Float or Null,
+        arrowColor as Lang.Number
     ) as Void {
         var arrowW = (arrowDeg != null) ? 14 : 0;
         var x = _cx - (dc.getTextWidthInPixels(text, Graphics.FONT_XTINY) + arrowW) / 2;
@@ -767,7 +800,7 @@ class AnalogView extends WatchUi.WatchFace {
         var c = Math.cos(a);
         var ax = x + 5;
         dc.setAntiAlias(true);
-        dc.setColor(0xAAAAAA, Graphics.COLOR_TRANSPARENT);
+        dc.setColor(arrowColor, Graphics.COLOR_TRANSPARENT);
         dc.setPenWidth(2);
         dc.drawLine(ax - s * 5, y + c * 5, ax + s * 2, y - c * 2);
         dc.fillPolygon([
