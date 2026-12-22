@@ -25,7 +25,7 @@ class AnalogView extends WatchUi.WatchFace {
     private var _lastRenderedMin as Lang.Number = -1;
     private var _stepsIcon as WatchUi.BitmapResource or Null = null;
     private var _weekdayFont as Graphics.VectorFont or Null = null;
-    private var _brandFont as Graphics.FontType or Null = null;
+    private var _timeFont as Graphics.FontType or Null = null;
 
     private var _sunLocation as Position.Location or Null = null;
     private var _sunCacheKey as Lang.Number = -1;
@@ -52,6 +52,8 @@ class AnalogView extends WatchUi.WatchFace {
     private const STEPS_PEN_TODO = 4;
     private const STEPS_COLOR_DONE = 0xFF4444;
     private const STEPS_COLOR_TODO = 0x550000;
+    private const INACTIVE_TEXT_COLOR = 0x555555;
+    private const DIGITAL_TIME_SIZE = 42;
     private const SUN_ARC_R = 102;
     private const SUN_ARC_PEN = 4;
     private const SUN_ARC_START = 228.75;
@@ -83,8 +85,9 @@ class AnalogView extends WatchUi.WatchFace {
         _stepsIcon = WatchUi.loadResource(Rez.Drawables.StepsIcon);
 
         _weekdayFont = loadVectorFontOrNull("RobotoCondensedRegular", 22);
-        _brandFont = loadVectorFontOrNull("VeneerLight", 7);
-        if (_brandFont == null) { _brandFont = Graphics.FONT_XTINY; }
+        _timeFont = loadVectorFontOrNull("RobotoCondensedBold", DIGITAL_TIME_SIZE);
+        if (_timeFont == null) { _timeFont = loadVectorFontOrNull("RobotoCondensedRegular", DIGITAL_TIME_SIZE); }
+        if (_timeFont == null) { _timeFont = Graphics.FONT_SMALL; }
     }
 
     private function loadVectorFontOrNull(face as Lang.String, size as Lang.Number) as Graphics.VectorFont or Null {
@@ -164,7 +167,7 @@ class AnalogView extends WatchUi.WatchFace {
         drawWeather(dc);
         drawIndicators(dc);
         drawSunIndicator(dc, clockTime);
-        drawBrand(dc);
+        drawDigitalTime(dc, clockTime);
 
         var hourFloat = (clockTime.hour % 12) + clockTime.min / 60.0;
         var hourAngle = hourFloat / 12.0 * 2.0 * Math.PI;
@@ -683,12 +686,7 @@ class AnalogView extends WatchUi.WatchFace {
         }
 
         var totalMin = Math.round(eventHour * 60.0).toNumber() % 1440;
-        var hour = totalMin / 60;
-        if (!System.getDeviceSettings().is24Hour) {
-            hour = hour % 12;
-            if (hour == 0) { hour = 12; }
-        }
-        var text = hour.toString() + ":" + (totalMin % 60).format("%02d");
+        var text = formatClock(totalMin / 60, totalMin % 60);
 
         var iconW = 15;
         var gap = 3;
@@ -945,42 +943,23 @@ class AnalogView extends WatchUi.WatchFace {
         return null;
     }
 
-    private function drawBrand(dc as Graphics.Dc) as Void {
-        var label = "FENIX";
-        var font = _brandFont;
-        var textY = _cy - 35;
-        var spacing = 3;
+    private function drawDigitalTime(dc as Graphics.Dc, clockTime as System.ClockTime) as Void {
+        dc.setColor(INACTIVE_TEXT_COLOR, Graphics.COLOR_TRANSPARENT);
+        dc.drawText(
+            _cx, _cy - 44,
+            _timeFont,
+            formatClock(clockTime.hour, clockTime.min),
+            Graphics.TEXT_JUSTIFY_CENTER | Graphics.TEXT_JUSTIFY_VCENTER
+        );
+    }
 
-        dc.setColor(0xAAAAAA, Graphics.COLOR_TRANSPARENT);
-
-        var charWidths = new [label.length()];
-        var totalW = 0;
-        for (var i = 0; i < label.length(); i++) {
-            var ch = label.substring(i, i + 1);
-            charWidths[i] = dc.getTextWidthInPixels(ch, font);
-            totalW += charWidths[i];
-            if (i < label.length() - 1) { totalW += spacing; }
+    private function formatClock(hour as Lang.Number, min as Lang.Number) as Lang.String {
+        var h = hour;
+        if (!System.getDeviceSettings().is24Hour) {
+            h = h % 12;
+            if (h == 0) { h = 12; }
         }
-
-        var x = (_cx - totalW / 2).toNumber();
-        var eCenterX = x;
-        for (var i = 0; i < label.length(); i++) {
-            var ch = label.substring(i, i + 1);
-            dc.drawText(
-                x, textY, font, ch,
-                Graphics.TEXT_JUSTIFY_LEFT | Graphics.TEXT_JUSTIFY_VCENTER
-            );
-            if (i == 1) {
-                eCenterX = x + charWidths[i] / 2;
-            }
-            x += charWidths[i] + spacing;
-        }
-
-        var fontH = dc.getFontHeight(font);
-        var lineY = (textY - fontH / 2 + 1).toNumber();
-        var halfBar = (charWidths[1] / 2).toNumber();
-        dc.setPenWidth(1);
-        dc.drawLine(eCenterX - halfBar, lineY, eCenterX + halfBar, lineY);
+        return h.toString() + ":" + min.format("%02d");
     }
 
     private function drawWeather(dc as Graphics.Dc) as Void {
@@ -1086,7 +1065,7 @@ class AnalogView extends WatchUi.WatchFace {
             var x = _cx + s * radius;
             var y = _cy - c * radius;
 
-            var color = (i == dayIdx) ? 0xAA0000 : 0x555555;
+            var color = (i == dayIdx) ? 0xAA0000 : INACTIVE_TEXT_COLOR;
             dc.setColor(color, Graphics.COLOR_TRANSPARENT);
 
             if (_weekdayFont != null) {
