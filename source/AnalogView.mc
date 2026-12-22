@@ -25,7 +25,6 @@ class AnalogView extends WatchUi.WatchFace {
     private var _lastRenderedMin as Lang.Number = -1;
     private var _stepsIcon as WatchUi.BitmapResource or Null = null;
     private var _weekdayFont as Graphics.VectorFont or Null = null;
-    private var _timeFont as Graphics.FontType or Null = null;
 
     private var _sunLocation as Position.Location or Null = null;
     private var _sunCacheKey as Lang.Number = -1;
@@ -53,7 +52,13 @@ class AnalogView extends WatchUi.WatchFace {
     private const STEPS_COLOR_DONE = 0xFF4444;
     private const STEPS_COLOR_TODO = 0x550000;
     private const INACTIVE_TEXT_COLOR = 0x555555;
-    private const DIGITAL_TIME_SIZE = 42;
+    private const SEG_W = 16;
+    private const SEG_H = 30;
+    private const SEG_T = 4;
+    private const SEG_GAP = 3;
+    // Lit segments per digit 0-9, bits 0..6 = a..g (top, upper right, lower
+    // right, bottom, lower left, upper left, middle).
+    private const SEG_DIGITS = [0x3F, 0x06, 0x5B, 0x4F, 0x66, 0x6D, 0x7D, 0x07, 0x7F, 0x6F];
     private const SUN_ARC_R = 102;
     private const SUN_ARC_PEN = 4;
     private const SUN_ARC_START = 228.75;
@@ -85,9 +90,6 @@ class AnalogView extends WatchUi.WatchFace {
         _stepsIcon = WatchUi.loadResource(Rez.Drawables.StepsIcon);
 
         _weekdayFont = loadVectorFontOrNull("RobotoCondensedRegular", 22);
-        _timeFont = loadVectorFontOrNull("RobotoCondensedBold", DIGITAL_TIME_SIZE);
-        if (_timeFont == null) { _timeFont = loadVectorFontOrNull("RobotoCondensedRegular", DIGITAL_TIME_SIZE); }
-        if (_timeFont == null) { _timeFont = Graphics.FONT_SMALL; }
     }
 
     private function loadVectorFontOrNull(face as Lang.String, size as Lang.Number) as Graphics.VectorFont or Null {
@@ -943,14 +945,53 @@ class AnalogView extends WatchUi.WatchFace {
         return null;
     }
 
+    // Seven-segment digits drawn by hand: the device has no LCD-style font.
     private function drawDigitalTime(dc as Graphics.Dc, clockTime as System.ClockTime) as Void {
+        var chars = formatClock(clockTime.hour, clockTime.min).toCharArray();
+        var totalW = (chars.size() - 1) * (SEG_W + SEG_GAP) + SEG_T;
+        var x = _cx - totalW / 2;
+        var y = _cy - 44 - SEG_H / 2;
+
         dc.setColor(INACTIVE_TEXT_COLOR, Graphics.COLOR_TRANSPARENT);
-        dc.drawText(
-            _cx, _cy - 44,
-            _timeFont,
-            formatClock(clockTime.hour, clockTime.min),
-            Graphics.TEXT_JUSTIFY_CENTER | Graphics.TEXT_JUSTIFY_VCENTER
-        );
+        for (var i = 0; i < chars.size(); i++) {
+            if (chars[i] == ':') {
+                dc.fillRectangle(x, y + 8, SEG_T, SEG_T);
+                dc.fillRectangle(x, y + SEG_H - 8 - SEG_T, SEG_T, SEG_T);
+                x += SEG_T + SEG_GAP;
+            } else {
+                drawSegmentDigit(dc, x, y, SEG_DIGITS[chars[i].toNumber() - '0'.toNumber()]);
+                x += SEG_W + SEG_GAP;
+            }
+        }
+    }
+
+    // Built from 1px strips, each shorter than the last, to get clean mitred
+    // ends; fillPolygon is ragged at this size.
+    private function drawSegmentDigit(
+        dc as Graphics.Dc,
+        x as Lang.Number,
+        y as Lang.Number,
+        mask as Lang.Number
+    ) as Void {
+        var right = x + SEG_W - 1;
+        var bottom = y + SEG_H - 1;
+        for (var i = 0; i < SEG_T; i++) {
+            var barW = SEG_W - 2 * (i + 1);
+            if ((mask & 0x01) != 0) { dc.fillRectangle(x + i + 1, y + i, barW, 1); }
+            if ((mask & 0x08) != 0) { dc.fillRectangle(x + i + 1, bottom - i, barW, 1); }
+
+            var top = i + 1;
+            var len = SEG_H / 2 - 1 - (i > 1 ? i - 1 : 0) - top;
+            if ((mask & 0x20) != 0) { dc.fillRectangle(x + i, y + top, 1, len); }
+            if ((mask & 0x02) != 0) { dc.fillRectangle(right - i, y + top, 1, len); }
+            if ((mask & 0x10) != 0) { dc.fillRectangle(x + i, bottom - top - len + 1, 1, len); }
+            if ((mask & 0x04) != 0) { dc.fillRectangle(right - i, bottom - top - len + 1, 1, len); }
+
+            if ((mask & 0x40) != 0) {
+                var inset = (i == 0 || i == SEG_T - 1) ? 4 : 3;
+                dc.fillRectangle(x + inset, y + SEG_H / 2 - SEG_T / 2 + i, SEG_W - 2 * inset, 1);
+            }
+        }
     }
 
     private function formatClock(hour as Lang.Number, min as Lang.Number) as Lang.String {
