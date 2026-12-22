@@ -1,3 +1,4 @@
 bin/
 *.prg
 .DS_Store
+.vscode/

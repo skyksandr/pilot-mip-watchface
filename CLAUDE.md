@@ -1,6 +1,6 @@
 # Garmin Connect IQ Watchface — Project Notes
 
-Private analog watchface for **fēnix 8 Solar 47mm** (MIP display). Targeting publication on Connect IQ Store. Single device for now.
+Analog watchface for **fēnix 8 Solar 47mm** (MIP display). Targeting publication on Connect IQ Store. Single device for now.
 
 ## Tech
 
@@ -49,21 +49,25 @@ After copy: from active watchface, hold MENU → Watch Face → select.
 Single-buffer rendering pattern:
 
 - `onLayout` allocates a 260×260 `BufferedBitmap` (~67 KB out of 128 KB watchface budget) and pre-loads vector fonts and bitmap resources.
-- `onUpdate` (called once per minute by the system) re-renders the entire static face — chapter ring, ticks, complications, hour & minute hands, alt-timezone hand — into the buffer, then blits to the screen and overlays the second hand.
+- `onUpdate` (called once per minute by the system) re-renders the entire static face — chapter ring, ticks, complications, hour & minute hands, alt-timezone rim marker — into the buffer, then blits to the screen and overlays the second hand.
 - `onPartialUpdate` (called every second; runs under a tight watchdog ~30 ms) sets a clip rect around the second hand's old + new positions, blits the buffer in that clip, redraws second hand and pivot. Nothing else happens here. **Anything heavy in this path will trip the watchdog.**
 
-`renderFace` order: day/night background → chapter ring (24h ticks + digits) → steps arc + label → weekdays → weather → intensity-minutes bar → round HR/BB indicators → sunrise/sunset arc → brand label → hour/minute hands → alt-timezone hand. Pivot is drawn last on top in `onUpdate` (outside the buffer).
+`renderFace` order: black background → chapter ring (minute and hour ticks + digits) → steps arc + label → weekdays → weather → round HR/UV-index indicators → sunrise/sunset arc → Body Battery arc → pressure → wind → digital time → hour/minute hands → alt-timezone rim marker. Pivot is drawn last on top in `onUpdate` (outside the buffer).
 
 ## Quirks worth remembering
 
-- **VectorFont**: `Graphics.getVectorFontNames` is not available on this device (compile error — undefined symbol). Each `getVectorFont` call must be wrapped in `try/catch` because the device throws on unknown face/size combos. Empirically, `RobotoCondensedRegular` at size 22 works for the weekday letters; `VeneerLight` at size 7 works for the brand label. Other faces/sizes either return null or throw — search for them via `loadVectorFontOrNull` if needed. There is no public API to list installed fonts.
+- **VectorFont**: `Graphics.getVectorFontNames` is not available on this device (compile error — undefined symbol). Each `getVectorFont` call must be wrapped in `try/catch` because the device throws on unknown face/size combos. Empirically, `RobotoCondensedRegular` at size 22 works for the weekday letters; the device has no LCD-style font, so the digital time is drawn as seven-segment digits (`drawSegmentDigit`). Other faces/sizes either return null or throw — search for them via `loadVectorFontOrNull` if needed. There is no public API to list installed fonts.
 - **Custom TTF as VectorFont resource is not supported** by the SDK 9.1.0 resource compiler — `<font filename="*.ttf">` parses the file as Garmin's bitmap `.fnt` format and fails. Vector fonts must be loaded via `Graphics.getVectorFont` from the device's pre-installed font set.
-- **MIP palette stippling**: per-pixel `drawPoint` over the day sector trips the watchdog even in `onUpdate`. The current "lighter than black" effect is built by filling pies in `DAY_BG_COLOR` and then erasing every other horizontal row to black with `drawLine` (cheap; ~130 lines). See `fillDayStipple`.
+- **Per-pixel drawing is expensive**: `drawPoint` over a large area trips the watchdog even in `onUpdate`. The date block stipple (`fillDateBlockStipple`) is small enough to be fine.
 - **Sun times are cached per hour + timezone**: `updateSunTimes` feeds the left-hand 24h arc (`drawSunIndicator`). Location comes from `Weather.getCurrentConditions().observationLocationPosition`, falling back to `Activity.getActivityInfo().currentLocation`, so no `Positioning` permission is needed. Without a location the arc is plain grey.
-- **Brand font cached in `onLayout`**: don't add `getVectorFont` calls to the per-minute hot path.
+- **Fonts are cached in `onLayout`**: don't add `getVectorFont` calls to the per-minute hot path.
 - **Sensor sample reads are sparse**: `getHeartRate / getStressLevel / getBodyBatteryLevel` use `firstValidSample` which scans up to 10 history samples to skip null values between measurements.
 - **`getVectorFontNames` is not callable** on this device (referencing it fails to compile); enumerate by trying known face names instead.
 - **`Complications` permission is `ComplicationSubscriber`** (the literal string `"Complications"` is rejected by the manifest validator).
+
+- **Wind arrow**: relative to the compass (`Activity.Info.currentHeading`) only while awake, when `onUpdate` runs every second; the buffer re-renders when the heading moves by `HEADING_STEP`. Asleep it is grey and north-up.
+- **QNH**: the simulator returns random `SEA_LEVEL_PRESSURE` values; anything outside 870-1090 hPa is shown as `----`.
+- **Simulator can wedge** on the loading triangle after many reloads; restart it before suspecting the code.
 
 ## Code conventions
 
@@ -89,6 +93,6 @@ resources/
 
 ## Known limitations / not implemented
 
-- Training Readiness is not exposed by the public CIQ API. Available via Complications: `RECOVERY_TIME` (number of hours), `TRAINING_STATUS` (categorical string). Neither is used now; reading them needs the `ComplicationSubscriber` permission.
+- Training Readiness is not exposed by the public CIQ API. Available via Complications: `RECOVERY_TIME` (number of hours), `TRAINING_STATUS` (categorical string). Neither is used now. The `ComplicationSubscriber` permission is kept for `SEA_LEVEL_PRESSURE`, the QNH fallback.
 - Next-alarm time and active timer are not exposed by the public API. Only `DeviceSettings.alarmCount` is.
 - Alt-timezone list is hard-coded in `Settings.mc` (`OFFSETS` array, in minutes). The user's configured world-clock zones are not accessible from a watchface.
