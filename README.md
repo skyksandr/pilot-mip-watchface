@@ -1,4 +1,4 @@
-# Analog MIP
+# PilotMIP
 
 An analog watch face with a pilot's eye for data, built for the **Garmin fēnix 8 Solar 47mm** and its 64-color MIP display. Written in Monkey C for Connect IQ.
 
@@ -31,19 +31,25 @@ The **wind arrow** shows where the wind is blowing. While the screen is awake it
 
 ## Install
 
+1. Download `PilotMIP.prg` from the [latest release](https://github.com/skyksandr/pilot-mip-watchface/releases/latest).
+2. Connect the watch over USB and copy the file to `GARMIN/APPS`. On macOS the watch appears as an MTP device, so you need an MTP client.
+3. Unplug the watch, hold MENU on the current watch face, open **Watch Face** and choose **PilotMIP**.
+
+It asks for your location (sunrise and sunset) and sensor history (heart rate, stress, Body Battery, pressure).
+
+## Build from source
+
 You need the [Connect IQ SDK](https://developer.garmin.com/connect-iq/sdk/) with the fēnix 8 Solar 47mm device files, and a [developer key](https://developer.garmin.com/connect-iq/connect-iq-basics/getting-started/).
 
 ```bash
 SDK="/path/to/connectiq-sdk"
-"$SDK/bin/monkeyc" -d fenix8solar47mm -f monkey.jungle -o bin/AnalogMIP.prg -y /path/to/developer_key.der -w
+"$SDK/bin/monkeyc" -d fenix8solar47mm -f monkey.jungle -o bin/PilotMIP.prg -y /path/to/developer_key.der -w
 ```
-
-Connect the watch over USB and copy `bin/AnalogMIP.prg` to `GARMIN/APPS`. On macOS the watch appears as an MTP device, so use an MTP client such as Android File Transfer.
 
 To try it without a watch, start the simulator and run:
 
 ```bash
-"$SDK/bin/monkeydo" bin/AnalogMIP.prg fenix8solar47mm
+"$SDK/bin/monkeydo" bin/PilotMIP.prg fenix8solar47mm
 ```
 
 ## Settings

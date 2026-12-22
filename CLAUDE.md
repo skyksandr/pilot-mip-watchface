@@ -13,10 +13,10 @@ Analog watchface for **fēnix 8 Solar 47mm** (MIP display). Targeting publicatio
 
 ```bash
 SDK="$HOME/Library/Application Support/Garmin/ConnectIQ/Sdks/connectiq-sdk-mac-9.1.0-2026-03-09-6a872a80b"
-"$SDK/bin/monkeyc" -d fenix8solar47mm -f monkey.jungle -o bin/AnalogMIP.prg -y ~/.Garmin/ConnectIQ/developer_key.der -w
+"$SDK/bin/monkeyc" -d fenix8solar47mm -f monkey.jungle -o bin/PilotMIP.prg -y ~/.Garmin/ConnectIQ/developer_key.der -w
 ```
 
-`-w` enables warnings. Output: `bin/AnalogMIP.prg`.
+`-w` enables warnings. Output: `bin/PilotMIP.prg`.
 
 ## Run in simulator
 
@@ -25,8 +25,8 @@ SDK="$HOME/Library/Application Support/Garmin/ConnectIQ/Sdks/connectiq-sdk-mac-9
 open "$SDK/bin/ConnectIQ.app"
 
 # Side-load PRG (kills any prior monkeydo first)
-pkill -f "monkeydo bin/AnalogMIP" 2>/dev/null
-"$SDK/bin/monkeydo" bin/AnalogMIP.prg fenix8solar47mm &
+pkill -f "monkeydo bin/PilotMIP" 2>/dev/null
+"$SDK/bin/monkeydo" bin/PilotMIP.prg fenix8solar47mm &
 ```
 
 In simulator menus:
@@ -39,8 +39,8 @@ In simulator menus:
 Fenix 8 Solar mounts as **MTP / File Transfer** by default on macOS, NOT Mass Storage — `cp` won't work.
 
 Options:
-1. On the watch: **Settings → System → USB Mode → Mass Storage** (if available), reconnect, then `cp bin/AnalogMIP.prg "/Volumes/GARMIN/GARMIN/APPS/"`.
-2. Open **Android File Transfer**, drag `bin/AnalogMIP.prg` into `Internal Storage/GARMIN/APPS/`.
+1. On the watch: **Settings → System → USB Mode → Mass Storage** (if available), reconnect, then `cp bin/PilotMIP.prg "/Volumes/GARMIN/GARMIN/APPS/"`.
+2. Open **Android File Transfer**, drag `bin/PilotMIP.prg` into `Internal Storage/GARMIN/APPS/`.
 
 After copy: from active watchface, hold MENU → Watch Face → select.
 

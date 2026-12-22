@@ -7,7 +7,7 @@
         minApiLevel="5.0.0"
         name="@Strings.AppName"
         type="watchface"
-        version="0.1.0">
+        version="1.0.0">
 
         <iq:products>
             <iq:product id="fenix8solar47mm"/>

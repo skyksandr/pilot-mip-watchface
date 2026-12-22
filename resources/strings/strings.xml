@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <strings>
-    <string id="AppName">Analog MIP</string>
+    <string id="AppName">PilotMIP</string>
     <string id="AltTzEnabled">Alt Timezone</string>
     <string id="AltTzOffset">UTC Offset (min)</string>
 </strings>
