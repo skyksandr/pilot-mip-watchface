@@ -693,13 +693,13 @@ class AnalogView extends WatchUi.WatchFace {
         var iconW = 15;
         var gap = 3;
         var textW = dc.getTextWidthInPixels(text, Graphics.FONT_XTINY);
-        var x = _cx - 64 - (iconW + gap + textW) / 2;
+        var x = _cx - 75 - (iconW + gap + textW) / 2;
         var y = _cy - 44;
 
-        drawSunEventIcon(dc, x + iconW / 2, y + 5, isRise);
+        drawSunEventIcon(dc, x + textW + gap + iconW / 2, y + 5, isRise);
         dc.setColor(Graphics.COLOR_WHITE, Graphics.COLOR_TRANSPARENT);
         dc.drawText(
-            x + iconW + gap, y,
+            x, y,
             Graphics.FONT_XTINY,
             text,
             Graphics.TEXT_JUSTIFY_LEFT | Graphics.TEXT_JUSTIFY_VCENTER
