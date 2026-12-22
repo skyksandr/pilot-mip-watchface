@@ -59,6 +59,10 @@ The second time zone can be switched off or set to another UTC offset, from the 
 
 Implementation notes on rendering, the palette and device quirks are in [CLAUDE.md](CLAUDE.md).
 
+## License
+
+[MIT](LICENSE)
+
 ---
 
 <sub>Not affiliated with or endorsed by Garmin. Garmin, fēnix, Connect IQ and Body Battery are trademarks of Garmin Ltd. or its subsidiaries.</sub>
