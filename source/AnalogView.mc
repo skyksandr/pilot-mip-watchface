@@ -75,10 +75,11 @@ class AnalogView extends WatchUi.WatchFace {
     private const SUN_DAY_COLOR = 0xFFAA00;
     private const SUN_NIGHT_COLOR = 0x5555FF;
     private const SUN_UNKNOWN_COLOR = 0x555555;
-    private const SPREAD_ARC_START = 76.25;
-    private const SPREAD_MAX = 10.0;
-    private const SPREAD_FOG = 3.0;
-    private const SPREAD_CAUTION = 5.0;
+    private const BB_ARC_START = 76.25;
+    // 20% per segment, from empty (bottom) to full (top).
+    private const BB_COLORS = [0xFF0000, 0xFF5500, 0xFFAA00, 0x55AA00, 0x00AA00];
+    private const ROW_PRESSURE_Y = 53;
+    private const ROW_WIND_Y = 68;
     private const DEW_COLOR = 0x55AAFF;
     private const HEADING_STEP = 10;
     private const WIND_RELATIVE_COLOR = 0x00AAFF;
@@ -199,9 +200,10 @@ class AnalogView extends WatchUi.WatchFace {
         drawWeather(dc);
         drawIndicators(dc);
         drawSunIndicator(dc, clockTime);
-        drawSpreadIndicator(dc);
-        drawWind(dc);
+        drawBodyBatteryArc(dc);
+        drawDewPoint(dc);
         drawPressure(dc);
+        drawWind(dc);
         drawDigitalTime(dc, clockTime);
 
         var hourFloat = (clockTime.hour % 12) + clockTime.min / 60.0;
@@ -482,7 +484,7 @@ class AnalogView extends WatchUi.WatchFace {
     private function drawIndicators(dc as Graphics.Dc) as Void {
         var hr = getHeartRate();
         var stress = getStressLevel();
-        var bb = getBodyBatteryLevel();
+        var battery = Math.round(System.getSystemStats().battery).toNumber();
 
         var leftCx = _cx - 52;
         var rightCx = _cx + 52;
@@ -494,7 +496,7 @@ class AnalogView extends WatchUi.WatchFace {
         drawIndicatorBackground(dc, rightCx, indCy, indR);
 
         drawRingIndicator(dc, leftCx, indCy, indR, stress);
-        drawRingIndicator(dc, rightCx, indCy, indR, bb);
+        drawRingIndicator(dc, rightCx, indCy, indR, battery);
 
         drawHeartIcon(dc, leftCx, indCy - 8);
         if (hr != null && hr > 0) {
@@ -508,15 +510,13 @@ class AnalogView extends WatchUi.WatchFace {
         }
 
         drawBatteryIcon(dc, rightCx, indCy - 8);
-        if (bb != null && bb >= 0) {
-            dc.setColor(Graphics.COLOR_WHITE, Graphics.COLOR_TRANSPARENT);
-            dc.drawText(
-                rightCx, indCy + 8,
-                Graphics.FONT_XTINY,
-                Math.round(bb).toNumber().toString(),
-                Graphics.TEXT_JUSTIFY_CENTER | Graphics.TEXT_JUSTIFY_VCENTER
-            );
-        }
+        dc.setColor(Graphics.COLOR_WHITE, Graphics.COLOR_TRANSPARENT);
+        dc.drawText(
+            rightCx, indCy + 8,
+            Graphics.FONT_XTINY,
+            battery.toString(),
+            Graphics.TEXT_JUSTIFY_CENTER | Graphics.TEXT_JUSTIFY_VCENTER
+        );
     }
 
     private function drawHeartIcon(dc as Graphics.Dc, cx as Lang.Number, cy as Lang.Number) as Void {
@@ -617,33 +617,29 @@ class AnalogView extends WatchUi.WatchFace {
         dc.setPenWidth(1);
     }
 
-    // Temperature minus dew point, 0 at the bottom to SPREAD_MAX at the top.
-    // A small spread means fog or low cloud is likely.
-    private function drawSpreadIndicator(dc as Graphics.Dc) as Void {
-        var conditions = Weather.getCurrentConditions();
-        var dew = getDewPoint(conditions);
-        var arcEnd = SPREAD_ARC_START + SUN_ARC_SPAN;
+    private function drawBodyBatteryArc(dc as Graphics.Dc) as Void {
+        var level = getBodyBatteryLevel();
+        var n = BB_COLORS.size();
+        var arcEnd = BB_ARC_START + SUN_ARC_SPAN;
+        var pitch = (SUN_ARC_SPAN + SUN_ARC_GAP) / n;
 
         dc.setPenWidth(SUN_ARC_PEN);
-        if (dew == null) {
-            drawArcSegment(dc, SPREAD_ARC_START, arcEnd, SUN_UNKNOWN_COLOR);
-            dc.setPenWidth(1);
-            return;
+        for (var i = 0; i < n; i++) {
+            var segEnd = arcEnd - i * pitch;
+            drawArcSegment(
+                dc, segEnd - (pitch - SUN_ARC_GAP), segEnd,
+                (level != null) ? BB_COLORS[i] : SUN_UNKNOWN_COLOR
+            );
         }
+        dc.setPenWidth(1);
+        if (level != null) {
+            drawArcMarker(dc, arcEnd - SUN_ARC_SPAN * level / 100.0);
+        }
+    }
 
-        var half = SUN_ARC_GAP / 2.0;
-        var cautionDeg = arcEnd - SUN_ARC_SPAN * SPREAD_CAUTION / SPREAD_MAX;
-        var fogDeg = arcEnd - SUN_ARC_SPAN * SPREAD_FOG / SPREAD_MAX;
-        drawArcSegment(dc, SPREAD_ARC_START, cautionDeg - half, 0x00AA00);
-        drawArcSegment(dc, cautionDeg + half, fogDeg - half, 0xFFAA00);
-        drawArcSegment(dc, fogDeg + half, arcEnd, 0xFF0000);
-
-        var spread = conditions.temperature - dew;
-        if (spread < 0.0) { spread = 0.0; }
-        if (spread > SPREAD_MAX) { spread = SPREAD_MAX; }
-        drawArcMarker(dc, arcEnd - SUN_ARC_SPAN * spread / SPREAD_MAX);
-
-        drawFogIcon(dc, _cx + 69, _cy + 55);
+    private function drawDewPoint(dc as Graphics.Dc) as Void {
+        var dew = getDewPoint(Weather.getCurrentConditions());
+        if (dew == null) { return; }
 
         var iconX = _cx + 59;
         var rowY = _cy - 30;
@@ -656,14 +652,6 @@ class AnalogView extends WatchUi.WatchFace {
             Math.round(dew).toNumber().toString() + "°",
             Graphics.TEXT_JUSTIFY_LEFT | Graphics.TEXT_JUSTIFY_VCENTER
         );
-    }
-
-    // Marks the low end of the spread arc: marker near this icon = fog likely.
-    private function drawFogIcon(dc as Graphics.Dc, cx as Lang.Number, cy as Lang.Number) as Void {
-        dc.setColor(0xAAAAAA, Graphics.COLOR_TRANSPARENT);
-        dc.fillRectangle(cx - 3, cy - 5, 8, 2);
-        dc.fillRectangle(cx - 6, cy - 1, 11, 2);
-        dc.fillRectangle(cx - 4, cy + 3, 8, 2);
     }
 
     private function getDewPoint(conditions as Weather.CurrentConditions or Null) as Lang.Float or Null {
@@ -699,13 +687,13 @@ class AnalogView extends WatchUi.WatchFace {
             arrowDeg -= _headingStep * HEADING_STEP;
             color = WIND_RELATIVE_COLOR;
         }
-        drawArrowRow(dc, _cy + 56, text, arrowDeg, color);
+        drawArrowRow(dc, _cy + ROW_WIND_Y, text, arrowDeg, color);
     }
 
     private function drawPressure(dc as Graphics.Dc) as Void {
         var qnh = getSeaLevelPressure();
         if (qnh == null) {
-            drawArrowRow(dc, _cy + 71, "----", null, ARROW_COLOR);
+            drawArrowRow(dc, _cy + ROW_PRESSURE_Y, "----", null, ARROW_COLOR);
             return;
         }
         // QNH is always rounded down.
@@ -718,7 +706,7 @@ class AnalogView extends WatchUi.WatchFace {
             if (trend >= 1.0) { arrowDeg = (trend >= 3.0) ? 0.0 : 45.0; }
             if (trend <= -1.0) { arrowDeg = (trend <= -3.0) ? 180.0 : 135.0; }
         }
-        drawArrowRow(dc, _cy + 71, text, arrowDeg, ARROW_COLOR);
+        drawArrowRow(dc, _cy + ROW_PRESSURE_Y, text, arrowDeg, ARROW_COLOR);
     }
 
     // In pascals.
