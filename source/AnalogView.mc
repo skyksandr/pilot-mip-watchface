@@ -58,10 +58,9 @@ class AnalogView extends WatchUi.WatchFace {
     private const STEPS_COLOR_DONE = 0xFF4444;
     private const STEPS_COLOR_TODO = 0x550000;
     private const INACTIVE_TEXT_COLOR = 0x555555;
-    private const SEG_W = 16;
-    private const SEG_H = 30;
-    private const SEG_T = 4;
-    private const SEG_GAP = 3;
+    // Seven-segment sizes: [digit width, digit height (even), stroke, gap].
+    private const SEG_LARGE = [16, 30, 4, 3];
+    private const SEG_SMALL = [7, 14, 2, 2];
     // Lit segments per digit 0-9, bits 0..6 = a..g (top, upper right, lower
     // right, bottom, lower left, upper left, middle).
     private const SEG_DIGITS = [0x3F, 0x06, 0x5B, 0x4F, 0x66, 0x6D, 0x7D, 0x07, 0x7F, 0x6F];
@@ -80,8 +79,10 @@ class AnalogView extends WatchUi.WatchFace {
     // Segments above the level use the dim set.
     private const BB_COLORS = [0xFF0000, 0xFF5500, 0xFFAA00, 0xFFFF00, 0xFFFF55];
     private const BB_DIM_COLORS = [0x550000, 0x550000, 0x555500, 0x555500, 0x555500];
-    private const ROW_PRESSURE_Y = 53;
-    private const ROW_WIND_Y = 68;
+    private const ARROW_W = 14;
+    private const UNIT_COLOR = 0xAAAAAA;
+    private const ROW_PRESSURE_Y = 43;
+    private const ROW_WIND_Y = 64;
     private const HEADING_STEP = 10;
     private const WIND_RELATIVE_COLOR = 0x00AAFF;
     private const ARROW_COLOR = 0xAAAAAA;
@@ -648,36 +649,65 @@ class AnalogView extends WatchUi.WatchFace {
         }
         var knots = Math.round(conditions.windSpeed * 1.94384).toNumber();
         var bearing = conditions.windBearing % 360;
-        // North is reported as 360; 000 is reserved for calm.
-        var text = (knots == 0)
-            ? "CALM"
-            : (bearing == 0 ? 360 : bearing).format("%03d") + "° " + knots.toString() + "kt";
         var arrowDeg = (knots == 0) ? null : bearing + 180.0;
         var color = ARROW_COLOR;
         if (arrowDeg != null && _headingStep != null) {
             arrowDeg -= _headingStep * HEADING_STEP;
             color = WIND_RELATIVE_COLOR;
         }
-        drawArrowRow(dc, _cy + ROW_WIND_Y, text, arrowDeg, color);
+
+        // North is reported as 360; 000 is reserved for calm.
+        var dir = ((bearing == 0 && knots > 0) ? 360 : (knots == 0 ? 0 : bearing)).format("%03d");
+        var speed = knots.toString();
+        var unit = "kt";
+        var degW = 6;
+        var gap = 5;
+        var unitGap = 3;
+        var dirW = segmentTextWidth(dir, SEG_SMALL);
+        var speedW = segmentTextWidth(speed, SEG_SMALL);
+        var unitW = dc.getTextWidthInPixels(unit, Graphics.FONT_XTINY);
+        var arrowW = (arrowDeg != null) ? ARROW_W : 0;
+        var y = _cy + ROW_WIND_Y;
+        var top = y - SEG_SMALL[1] / 2;
+        var x = _cx - (arrowW + dirW + degW + gap + speedW + unitGap + unitW) / 2;
+
+        if (arrowDeg != null) { drawArrow(dc, x + 5, y, arrowDeg, color); }
+        x += arrowW;
+        dc.setColor(Graphics.COLOR_WHITE, Graphics.COLOR_TRANSPARENT);
+        drawSegmentText(dc, x, top, dir, SEG_SMALL);
+        x += dirW;
+        dc.drawCircle(x + 3, top + 2, 2);
+        x += degW + gap;
+        drawSegmentText(dc, x, top, speed, SEG_SMALL);
+        x += speedW + unitGap;
+        dc.setColor(UNIT_COLOR, Graphics.COLOR_TRANSPARENT);
+        dc.drawText(
+            x, y,
+            Graphics.FONT_XTINY,
+            unit,
+            Graphics.TEXT_JUSTIFY_LEFT | Graphics.TEXT_JUSTIFY_VCENTER
+        );
     }
 
     private function drawPressure(dc as Graphics.Dc) as Void {
         var qnh = getSeaLevelPressure();
-        if (qnh == null) {
-            drawArrowRow(dc, _cy + ROW_PRESSURE_Y, "----", null, ARROW_COLOR);
-            return;
-        }
         // QNH is always rounded down.
-        var text = (qnh / 100.0).toNumber().toString();
+        var text = (qnh != null) ? (qnh / 100.0).toNumber().toString() : "----";
 
-        var trend = getPressureTrend();
+        var trend = (qnh != null) ? getPressureTrend() : null;
         var arrowDeg = null;
         if (trend != null) {
             arrowDeg = 90.0;
             if (trend >= 1.0) { arrowDeg = (trend >= 3.0) ? 0.0 : 45.0; }
             if (trend <= -1.0) { arrowDeg = (trend <= -3.0) ? 180.0 : 135.0; }
         }
-        drawArrowRow(dc, _cy + ROW_PRESSURE_Y, text, arrowDeg, ARROW_COLOR);
+
+        var arrowW = (arrowDeg != null) ? ARROW_W : 0;
+        var x = _cx - (arrowW + segmentTextWidth(text, SEG_SMALL)) / 2;
+        var y = _cy + ROW_PRESSURE_Y;
+        if (arrowDeg != null) { drawArrow(dc, x + 5, y, arrowDeg, ARROW_COLOR); }
+        dc.setColor(Graphics.COLOR_WHITE, Graphics.COLOR_TRANSPARENT);
+        drawSegmentText(dc, x + arrowW, y - SEG_SMALL[1] / 2, text, SEG_SMALL);
     }
 
     // In pascals.
@@ -728,31 +758,19 @@ class AnalogView extends WatchUi.WatchFace {
         return null;
     }
 
-    // Centered text with an optional arrow on its left; 0 degrees points up.
-    private function drawArrowRow(
+    // 0 degrees points up.
+    private function drawArrow(
         dc as Graphics.Dc,
+        ax as Lang.Number,
         y as Lang.Number,
-        text as Lang.String,
-        arrowDeg as Lang.Float or Null,
-        arrowColor as Lang.Number
+        deg as Lang.Float,
+        color as Lang.Number
     ) as Void {
-        var arrowW = (arrowDeg != null) ? 14 : 0;
-        var x = _cx - (dc.getTextWidthInPixels(text, Graphics.FONT_XTINY) + arrowW) / 2;
-        dc.setColor(Graphics.COLOR_WHITE, Graphics.COLOR_TRANSPARENT);
-        dc.drawText(
-            x + arrowW, y,
-            Graphics.FONT_XTINY,
-            text,
-            Graphics.TEXT_JUSTIFY_LEFT | Graphics.TEXT_JUSTIFY_VCENTER
-        );
-        if (arrowDeg == null) { return; }
-
-        var a = arrowDeg * Math.PI / 180.0;
+        var a = deg * Math.PI / 180.0;
         var s = Math.sin(a);
         var c = Math.cos(a);
-        var ax = x + 5;
         dc.setAntiAlias(true);
-        dc.setColor(arrowColor, Graphics.COLOR_TRANSPARENT);
+        dc.setColor(color, Graphics.COLOR_TRANSPARENT);
         dc.setPenWidth(2);
         dc.drawLine(ax - s * 5, y + c * 5, ax + s * 2, y - c * 2);
         dc.fillPolygon([
@@ -1033,22 +1051,50 @@ class AnalogView extends WatchUi.WatchFace {
         return null;
     }
 
-    // Seven-segment digits drawn by hand: the device has no LCD-style font.
     private function drawDigitalTime(dc as Graphics.Dc, clockTime as System.ClockTime) as Void {
-        var chars = formatClock(clockTime.hour, clockTime.min).toCharArray();
-        var totalW = (chars.size() - 1) * (SEG_W + SEG_GAP) + SEG_T;
-        var x = _cx - totalW / 2;
-        var y = _cy - 44 - SEG_H / 2;
-
+        var text = formatClock(clockTime.hour, clockTime.min);
         dc.setColor(INACTIVE_TEXT_COLOR, Graphics.COLOR_TRANSPARENT);
+        drawSegmentText(
+            dc,
+            _cx - segmentTextWidth(text, SEG_LARGE) / 2,
+            _cy - 44 - SEG_LARGE[1] / 2,
+            text,
+            SEG_LARGE
+        );
+    }
+
+    private function segmentTextWidth(text as Lang.String, size as Lang.Array<Lang.Number>) as Lang.Number {
+        var chars = text.toCharArray();
+        var w = -size[3];
         for (var i = 0; i < chars.size(); i++) {
-            if (chars[i] == ':') {
-                dc.fillRectangle(x, y + 8, SEG_T, SEG_T);
-                dc.fillRectangle(x, y + SEG_H - 8 - SEG_T, SEG_T, SEG_T);
-                x += SEG_T + SEG_GAP;
+            w += ((chars[i] == ':') ? size[2] : size[0]) + size[3];
+        }
+        return w;
+    }
+
+    // Seven-segment text drawn by hand in the current color: the device has no
+    // LCD-style font. Supports digits, ':' and '-'.
+    private function drawSegmentText(
+        dc as Graphics.Dc,
+        x as Lang.Number,
+        y as Lang.Number,
+        text as Lang.String,
+        size as Lang.Array<Lang.Number>
+    ) as Void {
+        var chars = text.toCharArray();
+        var h = size[1];
+        var t = size[2];
+        for (var i = 0; i < chars.size(); i++) {
+            var ch = chars[i];
+            if (ch == ':') {
+                var inset = h / 4 + 1;
+                dc.fillRectangle(x, y + inset, t, t);
+                dc.fillRectangle(x, y + h - inset - t, t, t);
+                x += t + size[3];
             } else {
-                drawSegmentDigit(dc, x, y, SEG_DIGITS[chars[i].toNumber() - '0'.toNumber()]);
-                x += SEG_W + SEG_GAP;
+                var mask = (ch == '-') ? 0x40 : SEG_DIGITS[ch.toNumber() - '0'.toNumber()];
+                drawSegmentDigit(dc, x, y, mask, size);
+                x += size[0] + size[3];
             }
         }
     }
@@ -1059,25 +1105,29 @@ class AnalogView extends WatchUi.WatchFace {
         dc as Graphics.Dc,
         x as Lang.Number,
         y as Lang.Number,
-        mask as Lang.Number
+        mask as Lang.Number,
+        size as Lang.Array<Lang.Number>
     ) as Void {
-        var right = x + SEG_W - 1;
-        var bottom = y + SEG_H - 1;
-        for (var i = 0; i < SEG_T; i++) {
-            var barW = SEG_W - 2 * (i + 1);
+        var w = size[0];
+        var h = size[1];
+        var t = size[2];
+        var right = x + w - 1;
+        var bottom = y + h - 1;
+        for (var i = 0; i < t; i++) {
+            var barW = w - 2 * (i + 1);
             if ((mask & 0x01) != 0) { dc.fillRectangle(x + i + 1, y + i, barW, 1); }
             if ((mask & 0x08) != 0) { dc.fillRectangle(x + i + 1, bottom - i, barW, 1); }
 
             var top = i + 1;
-            var len = SEG_H / 2 - 1 - (i > 1 ? i - 1 : 0) - top;
+            var len = h / 2 - 1 - (i >= t / 2 ? i - t / 2 + 1 : 0) - top;
             if ((mask & 0x20) != 0) { dc.fillRectangle(x + i, y + top, 1, len); }
             if ((mask & 0x02) != 0) { dc.fillRectangle(right - i, y + top, 1, len); }
             if ((mask & 0x10) != 0) { dc.fillRectangle(x + i, bottom - top - len + 1, 1, len); }
             if ((mask & 0x04) != 0) { dc.fillRectangle(right - i, bottom - top - len + 1, 1, len); }
 
             if ((mask & 0x40) != 0) {
-                var inset = (i == 0 || i == SEG_T - 1) ? 4 : 3;
-                dc.fillRectangle(x + inset, y + SEG_H / 2 - SEG_T / 2 + i, SEG_W - 2 * inset, 1);
+                var inset = t - 1 + ((t > 2 && (i == 0 || i == t - 1)) ? 1 : 0);
+                dc.fillRectangle(x + inset, y + h / 2 - t / 2 + i, w - 2 * inset, 1);
             }
         }
     }
