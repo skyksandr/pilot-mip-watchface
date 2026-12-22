@@ -9,7 +9,8 @@ using Toybox.Weather;
 using Toybox.Application;
 using Toybox.ActivityMonitor;
 using Toybox.SensorHistory;
-using Toybox.Complications;
+using Toybox.Activity;
+using Toybox.Position;
 
 class AnalogView extends WatchUi.WatchFace {
 
@@ -25,6 +26,12 @@ class AnalogView extends WatchUi.WatchFace {
     private var _stepsIcon as WatchUi.BitmapResource or Null = null;
     private var _weekdayFont as Graphics.VectorFont or Null = null;
     private var _brandFont as Graphics.FontType or Null = null;
+
+    private var _sunLocation as Position.Location or Null = null;
+    private var _sunCacheKey as Lang.Number = -1;
+    private var _sunriseHour as Lang.Float = 0.0;
+    private var _sunsetHour as Lang.Float = 0.0;
+    private var _nextSunriseHour as Lang.Float = 0.0;
 
     private const SECOND_LEN_RATIO = 0.88;
     private const SECOND_TAIL = 22;
@@ -43,6 +50,14 @@ class AnalogView extends WatchUi.WatchFace {
     private const STEPS_PEN_TODO = 4;
     private const STEPS_COLOR_DONE = 0xFF4444;
     private const STEPS_COLOR_TODO = 0x550000;
+    private const SUN_ARC_R = 102;
+    private const SUN_ARC_PEN = 4;
+    private const SUN_ARC_START = 228.75;
+    private const SUN_ARC_SPAN = 55.0;
+    private const SUN_ARC_GAP = 3.0;
+    private const SUN_DAY_COLOR = 0xFFAA00;
+    private const SUN_NIGHT_COLOR = 0x5555FF;
+    private const SUN_UNKNOWN_COLOR = 0x555555;
 
     function initialize() {
         WatchFace.initialize();
@@ -142,6 +157,7 @@ class AnalogView extends WatchUi.WatchFace {
         drawWeekdays(dc, info);
         drawWeather(dc);
         drawIndicators(dc);
+        drawSunIndicator(dc, clockTime);
         drawBrand(dc);
 
         var hourFloat = (clockTime.hour % 12) + clockTime.min / 60.0;
@@ -442,7 +458,7 @@ class AnalogView extends WatchUi.WatchFace {
 
         var indCy = _cy + 15;
 
-        drawSideBars(dc);
+        drawIntensityBar(dc);
 
         drawIndicatorBackground(dc, leftCx, indCy, indR);
         drawIndicatorBackground(dc, rightCx, indCy, indR);
@@ -491,16 +507,7 @@ class AnalogView extends WatchUi.WatchFace {
         dc.fillRectangle(cx + 6, cy - 2, 2, 4);
     }
 
-    private function drawSideBars(dc as Graphics.Dc) as Void {
-        var recHours = getRecoveryHours();
-        var maxRec = 48.0;
-        var recRatio = 0.0;
-        if (recHours != null) {
-            recRatio = 1.0 - (recHours.toFloat() / maxRec);
-            if (recRatio < 0.0) { recRatio = 0.0; }
-            if (recRatio > 1.0) { recRatio = 1.0; }
-        }
-
+    private function drawIntensityBar(dc as Graphics.Dc) as Void {
         var imArr = getIntensityMinutes();
         var imRatio = 0.0;
         if (imArr[0] != null && imArr[1] != null && imArr[1] > 0) {
@@ -509,7 +516,6 @@ class AnalogView extends WatchUi.WatchFace {
             if (imRatio > 1.0) { imRatio = 1.0; }
         }
 
-        drawArcBar(dc, 256.25, 55.0, 102, recRatio, false);
         drawArcBar(dc, 103.75, 55.0, 102, imRatio, true);
     }
 
@@ -606,20 +612,151 @@ class AnalogView extends WatchUi.WatchFace {
         dc.drawLine(x1, y1, x2, y2);
     }
 
-    private function getRecoveryHours() as Lang.Numeric or Null {
-        if (!(Toybox has :Complications)) {
-            return null;
+    // 24h linear scale, midnight to midnight clockwise: night / day / night,
+    // with a white marker at the current time.
+    private function drawSunIndicator(dc as Graphics.Dc, clockTime as System.ClockTime) as Void {
+        var nowHour = clockTime.hour + clockTime.min / 60.0;
+
+        dc.setPenWidth(SUN_ARC_PEN);
+        if (updateSunTimes(clockTime)) {
+            // Sunset lands before sunrise when the watch timezone is far from the location's.
+            var dayFirst = _sunsetHour < _sunriseHour;
+            var first = dayFirst ? _sunsetHour : _sunriseHour;
+            var second = dayFirst ? _sunriseHour : _sunsetHour;
+            var outerColor = dayFirst ? SUN_DAY_COLOR : SUN_NIGHT_COLOR;
+            var innerColor = dayFirst ? SUN_NIGHT_COLOR : SUN_DAY_COLOR;
+            var half = SUN_ARC_GAP / 2.0;
+
+            drawSunSegment(dc, sunArcDeg(0.0), sunArcDeg(first) - half, outerColor);
+            drawSunSegment(dc, sunArcDeg(first) + half, sunArcDeg(second) - half, innerColor);
+            drawSunSegment(dc, sunArcDeg(second) + half, sunArcDeg(24.0), outerColor);
+            drawNextSunEvent(dc, nowHour);
+        } else {
+            drawSunSegment(dc, sunArcDeg(0.0), sunArcDeg(24.0), SUN_UNKNOWN_COLOR);
         }
-        try {
-            var id = new Complications.Id(Complications.COMPLICATION_TYPE_RECOVERY_TIME);
-            var c = Complications.getComplication(id);
-            if (c != null && c.value != null) {
-                return c.value as Lang.Numeric;
+
+        var markerDeg = sunArcDeg(nowHour);
+        dc.setPenWidth(7);
+        drawRadialTickFromBase(dc, markerDeg, SUN_ARC_R - 6, 12, NIGHT_BG_COLOR);
+        dc.setPenWidth(3);
+        drawRadialTickFromBase(dc, markerDeg, SUN_ARC_R - 6, 12, Graphics.COLOR_WHITE);
+        dc.setPenWidth(1);
+    }
+
+    private function sunArcDeg(hour as Lang.Float) as Lang.Float {
+        return SUN_ARC_START + SUN_ARC_SPAN * hour / 24.0;
+    }
+
+    private function drawSunSegment(
+        dc as Graphics.Dc,
+        startClockDeg as Lang.Float,
+        endClockDeg as Lang.Float,
+        color as Lang.Number
+    ) as Void {
+        // drawArc with start == end paints a full circle, so skip slivers.
+        if (endClockDeg - startClockDeg < 1.0) { return; }
+        dc.setColor(color, Graphics.COLOR_TRANSPARENT);
+        drawClockArc(dc, SUN_ARC_R, startClockDeg, endClockDeg);
+    }
+
+    private function drawNextSunEvent(dc as Graphics.Dc, nowHour as Lang.Float) as Void {
+        var toRise = _sunriseHour - nowHour;
+        var toSet = _sunsetHour - nowHour;
+        if (toRise <= 0.0) { toRise += 24.0; }
+        if (toSet <= 0.0) { toSet += 24.0; }
+        var isRise = toRise < toSet;
+        var eventHour = _sunsetHour;
+        if (isRise) {
+            eventHour = (_sunriseHour > nowHour) ? _sunriseHour : _nextSunriseHour;
+        }
+
+        var totalMin = Math.round(eventHour * 60.0).toNumber() % 1440;
+        var hour = totalMin / 60;
+        if (!System.getDeviceSettings().is24Hour) {
+            hour = hour % 12;
+            if (hour == 0) { hour = 12; }
+        }
+        var text = hour.toString() + ":" + (totalMin % 60).format("%02d");
+
+        var iconW = 15;
+        var gap = 3;
+        var textW = dc.getTextWidthInPixels(text, Graphics.FONT_XTINY);
+        var x = _cx - 64 - (iconW + gap + textW) / 2;
+        var y = _cy - 44;
+
+        drawSunEventIcon(dc, x + iconW / 2, y + 5, isRise);
+        dc.setColor(Graphics.COLOR_WHITE, Graphics.COLOR_TRANSPARENT);
+        dc.drawText(
+            x + iconW + gap, y,
+            Graphics.FONT_XTINY,
+            text,
+            Graphics.TEXT_JUSTIFY_LEFT | Graphics.TEXT_JUSTIFY_VCENTER
+        );
+    }
+
+    // Half sun on the horizon with an arrow above: up for sunrise, down for sunset.
+    private function drawSunEventIcon(
+        dc as Graphics.Dc,
+        cx as Lang.Number,
+        horizonY as Lang.Number,
+        isRise as Lang.Boolean
+    ) as Void {
+        dc.setColor(isRise ? SUN_DAY_COLOR : SUN_NIGHT_COLOR, Graphics.COLOR_TRANSPARENT);
+        dc.setPenWidth(1);
+        dc.drawLine(cx - 7, horizonY, cx + 8, horizonY);
+        dc.drawArc(cx, horizonY, 4, Graphics.ARC_COUNTER_CLOCKWISE, 0, 180);
+        dc.drawLine(cx - 6, horizonY - 5, cx - 4, horizonY - 3);
+        dc.drawLine(cx + 6, horizonY - 5, cx + 4, horizonY - 3);
+
+        var top = horizonY - 12;
+        var bottom = horizonY - 6;
+        dc.drawLine(cx, top, cx, bottom + 1);
+        var tipY = isRise ? top : bottom;
+        var wingY = isRise ? top + 2 : bottom - 2;
+        dc.drawLine(cx, tipY, cx - 3, wingY + (isRise ? 1 : -1));
+        dc.drawLine(cx, tipY, cx + 3, wingY + (isRise ? 1 : -1));
+    }
+
+    // Recomputed hourly, and at once when the timezone changes. While there is
+    // no location yet, retried on every render (once a minute).
+    private function updateSunTimes(clockTime as System.ClockTime) as Lang.Boolean {
+        var key = (Time.now().value() / 3600) * 100 + clockTime.timeZoneOffset / 900;
+        if (key == _sunCacheKey) { return true; }
+
+        var location = getSunLocation();
+        if (location == null) { return false; }
+
+        var now = Time.now();
+        var tomorrow = now.add(new Time.Duration(Gregorian.SECONDS_PER_DAY));
+        var sunrise = Weather.getSunrise(location, now);
+        var sunset = Weather.getSunset(location, now);
+        var nextSunrise = Weather.getSunrise(location, tomorrow);
+        if (sunrise == null || sunset == null) { return false; }
+
+        _sunriseHour = localHour(sunrise);
+        _sunsetHour = localHour(sunset);
+        _nextSunriseHour = (nextSunrise != null) ? localHour(nextSunrise) : _sunriseHour;
+        _sunCacheKey = key;
+        return true;
+    }
+
+    private function localHour(moment as Time.Moment) as Lang.Float {
+        var info = Gregorian.info(moment, Time.FORMAT_SHORT);
+        return info.hour + info.min / 60.0;
+    }
+
+    // Neither source needs the Positioning permission.
+    private function getSunLocation() as Position.Location or Null {
+        var conditions = Weather.getCurrentConditions();
+        if (conditions != null && conditions.observationLocationPosition != null) {
+            _sunLocation = conditions.observationLocationPosition;
+        } else {
+            var activity = Activity.getActivityInfo();
+            if (activity != null && activity.currentLocation != null) {
+                _sunLocation = activity.currentLocation;
             }
-        } catch (e) {
-            return null;
         }
-        return null;
+        return _sunLocation;
     }
 
     private function getIntensityMinutes() as Lang.Array {
