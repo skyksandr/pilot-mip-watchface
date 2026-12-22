@@ -10,6 +10,7 @@ using Toybox.Application;
 using Toybox.ActivityMonitor;
 using Toybox.SensorHistory;
 using Toybox.Activity;
+using Toybox.Complications;
 using Toybox.Position;
 
 class AnalogView extends WatchUi.WatchFace {
@@ -70,6 +71,12 @@ class AnalogView extends WatchUi.WatchFace {
     private const SUN_DAY_COLOR = 0xFFAA00;
     private const SUN_NIGHT_COLOR = 0x5555FF;
     private const SUN_UNKNOWN_COLOR = 0x555555;
+    private const SPREAD_ARC_START = 76.25;
+    private const SPREAD_MAX = 10.0;
+    private const SPREAD_FOG = 3.0;
+    private const SPREAD_CAUTION = 5.0;
+    private const DEW_COLOR = 0x55AAFF;
+    private const TREND_WINDOW_SEC = 10800;
 
     function initialize() {
         WatchFace.initialize();
@@ -172,6 +179,9 @@ class AnalogView extends WatchUi.WatchFace {
         drawWeather(dc);
         drawIndicators(dc);
         drawSunIndicator(dc, clockTime);
+        drawSpreadIndicator(dc);
+        drawWind(dc);
+        drawPressure(dc);
         drawDigitalTime(dc, clockTime);
 
         var hourFloat = (clockTime.hour % 12) + clockTime.min / 60.0;
@@ -478,8 +488,6 @@ class AnalogView extends WatchUi.WatchFace {
 
         var indCy = _cy + 15;
 
-        drawIntensityBar(dc);
-
         drawIndicatorBackground(dc, leftCx, indCy, indR);
         drawIndicatorBackground(dc, rightCx, indCy, indR);
 
@@ -527,62 +535,6 @@ class AnalogView extends WatchUi.WatchFace {
         dc.fillRectangle(cx + 6, cy - 2, 2, 4);
     }
 
-    private function drawIntensityBar(dc as Graphics.Dc) as Void {
-        var imArr = getIntensityMinutes();
-        var imRatio = 0.0;
-        if (imArr[0] != null && imArr[1] != null && imArr[1] > 0) {
-            imRatio = imArr[0].toFloat() / imArr[1].toFloat();
-            if (imRatio < 0.0) { imRatio = 0.0; }
-            if (imRatio > 1.0) { imRatio = 1.0; }
-        }
-
-        drawArcBar(dc, 103.75, 55.0, 102, imRatio, true);
-    }
-
-    private function drawArcBar(
-        dc as Graphics.Dc,
-        centerClockDeg as Lang.Float,
-        spanDeg as Lang.Float,
-        radius as Lang.Number,
-        fillRatio as Lang.Float,
-        fillFromEnd as Lang.Boolean
-    ) as Void {
-        var startDeg = centerClockDeg - spanDeg / 2.0;
-        var endDeg = centerClockDeg + spanDeg / 2.0;
-        var fillSpan = spanDeg * fillRatio;
-        var fillStart = fillFromEnd ? endDeg - fillSpan : startDeg;
-        var fillEnd = fillFromEnd ? endDeg : startDeg + fillSpan;
-
-        if (fillEnd - fillStart > 0.01) {
-            dc.setPenWidth(3);
-            dc.setColor(0xFF5500, Graphics.COLOR_TRANSPARENT);
-            drawClockArc(dc, radius, fillStart, fillEnd);
-            dc.setPenWidth(1);
-            dc.setColor(0xAA5500, Graphics.COLOR_TRANSPARENT);
-            drawClockArc(dc, radius - 1, fillStart, fillEnd);
-        }
-
-        var sectors = 5;
-        var subTicks = 4;
-        var tickBase = radius - 8;
-        var shortLen = 4;
-        var medLen = 8;
-        var longLen = 14;
-
-        for (var s = 0; s < sectors; s++) {
-            for (var k = 1; k <= subTicks; k++) {
-                var t = (s + k.toFloat() / (subTicks + 1)) / sectors;
-                drawRadialTickFromBase(dc, startDeg + spanDeg * t, tickBase, shortLen, 0xAAAAAA);
-            }
-        }
-
-        for (var i = 1; i < sectors; i++) {
-            drawShadowedTickFromBase(dc, startDeg + spanDeg * i / sectors, tickBase, medLen);
-        }
-        drawShadowedTickFromBase(dc, startDeg, tickBase, longLen);
-        drawShadowedTickFromBase(dc, endDeg, tickBase, longLen);
-    }
-
     private function drawClockArc(
         dc as Graphics.Dc,
         radius as Lang.Number,
@@ -609,27 +561,6 @@ class AnalogView extends WatchUi.WatchFace {
             _cx + s * baseRadius, _cy - c * baseRadius,
             _cx + s * (baseRadius + length), _cy - c * (baseRadius + length)
         );
-    }
-
-    private function drawShadowedTickFromBase(
-        dc as Graphics.Dc,
-        clockDeg as Lang.Float,
-        baseRadius as Lang.Number,
-        length as Lang.Number
-    ) as Void {
-        var a = clockDeg * Math.PI / 180.0;
-        var s = Math.sin(a);
-        var c = Math.cos(a);
-        var x1 = _cx + s * baseRadius;
-        var y1 = _cy - c * baseRadius;
-        var x2 = _cx + s * (baseRadius + length);
-        var y2 = _cy - c * (baseRadius + length);
-
-        dc.setColor(0x000000, Graphics.COLOR_TRANSPARENT);
-        dc.drawLine(x1 - c, y1 - s, x2 - c, y2 - s);
-        dc.drawLine(x1 + c, y1 + s, x2 + c, y2 + s);
-        dc.setColor(0xFFFFFF, Graphics.COLOR_TRANSPARENT);
-        dc.drawLine(x1, y1, x2, y2);
     }
 
     // Midnight to midnight clockwise: night / day / night, with a white marker at
@@ -665,14 +596,18 @@ class AnalogView extends WatchUi.WatchFace {
                 markerDeg = secondDeg + outerRate * (nowHour - second);
             }
 
-            drawSunSegment(dc, SUN_ARC_START, firstDeg - half, outerColor);
-            drawSunSegment(dc, firstDeg + half, secondDeg - half, innerColor);
-            drawSunSegment(dc, secondDeg + half, arcEnd, outerColor);
+            drawArcSegment(dc, SUN_ARC_START, firstDeg - half, outerColor);
+            drawArcSegment(dc, firstDeg + half, secondDeg - half, innerColor);
+            drawArcSegment(dc, secondDeg + half, arcEnd, outerColor);
             drawNextSunEvent(dc, nowHour);
         } else {
-            drawSunSegment(dc, SUN_ARC_START, arcEnd, SUN_UNKNOWN_COLOR);
+            drawArcSegment(dc, SUN_ARC_START, arcEnd, SUN_UNKNOWN_COLOR);
         }
 
+        drawArcMarker(dc, markerDeg);
+    }
+
+    private function drawArcMarker(dc as Graphics.Dc, markerDeg as Lang.Float) as Void {
         dc.setPenWidth(7);
         drawRadialTickFromBase(dc, markerDeg, SUN_ARC_R - SUN_MARKER_HALF, 2 * SUN_MARKER_HALF, NIGHT_BG_COLOR);
         dc.setPenWidth(3);
@@ -680,7 +615,171 @@ class AnalogView extends WatchUi.WatchFace {
         dc.setPenWidth(1);
     }
 
-    private function drawSunSegment(
+    // Temperature minus dew point, 0 at the bottom to SPREAD_MAX at the top.
+    // A small spread means fog or low cloud is likely.
+    private function drawSpreadIndicator(dc as Graphics.Dc) as Void {
+        var conditions = Weather.getCurrentConditions();
+        var dew = getDewPoint(conditions);
+        var arcEnd = SPREAD_ARC_START + SUN_ARC_SPAN;
+
+        dc.setPenWidth(SUN_ARC_PEN);
+        if (dew == null) {
+            drawArcSegment(dc, SPREAD_ARC_START, arcEnd, SUN_UNKNOWN_COLOR);
+            dc.setPenWidth(1);
+            return;
+        }
+
+        var half = SUN_ARC_GAP / 2.0;
+        var cautionDeg = arcEnd - SUN_ARC_SPAN * SPREAD_CAUTION / SPREAD_MAX;
+        var fogDeg = arcEnd - SUN_ARC_SPAN * SPREAD_FOG / SPREAD_MAX;
+        drawArcSegment(dc, SPREAD_ARC_START, cautionDeg - half, 0x00AA00);
+        drawArcSegment(dc, cautionDeg + half, fogDeg - half, 0xFFAA00);
+        drawArcSegment(dc, fogDeg + half, arcEnd, 0xFF0000);
+
+        var spread = conditions.temperature - dew;
+        if (spread < 0.0) { spread = 0.0; }
+        if (spread > SPREAD_MAX) { spread = SPREAD_MAX; }
+        drawArcMarker(dc, arcEnd - SUN_ARC_SPAN * spread / SPREAD_MAX);
+
+        var iconX = _cx + 59;
+        var rowY = _cy - 30;
+        dc.setColor(DEW_COLOR, Graphics.COLOR_TRANSPARENT);
+        dc.fillCircle(iconX, rowY + 1, 3);
+        dc.fillPolygon([[iconX - 3, rowY], [iconX, rowY - 6], [iconX + 3, rowY]]);
+        dc.drawText(
+            _cx + 74, rowY,
+            Graphics.FONT_XTINY,
+            Math.round(dew).toNumber().toString() + "°",
+            Graphics.TEXT_JUSTIFY_LEFT | Graphics.TEXT_JUSTIFY_VCENTER
+        );
+    }
+
+    private function getDewPoint(conditions as Weather.CurrentConditions or Null) as Lang.Float or Null {
+        if (conditions == null || conditions.temperature == null) { return null; }
+        if ((conditions has :dewPoint) && conditions.dewPoint != null) {
+            return conditions.dewPoint;
+        }
+        var rh = conditions.relativeHumidity;
+        if (rh == null || rh <= 0) { return null; }
+        // Magnus formula.
+        var t = conditions.temperature.toFloat();
+        var g = Math.ln(rh / 100.0) + 17.62 * t / (243.12 + t);
+        return (243.12 * g / (17.62 - g)).toFloat();
+    }
+
+    // Aviation style: direction the wind blows from, speed in knots. The arrow
+    // points where the wind is going.
+    private function drawWind(dc as Graphics.Dc) as Void {
+        var conditions = Weather.getCurrentConditions();
+        if (conditions == null || conditions.windSpeed == null || conditions.windBearing == null) {
+            return;
+        }
+        var knots = Math.round(conditions.windSpeed * 1.94384).toNumber();
+        var bearing = conditions.windBearing % 360;
+        // North is reported as 360; 000 is reserved for calm.
+        var text = (knots == 0)
+            ? "CALM"
+            : (bearing == 0 ? 360 : bearing).format("%03d") + "° " + knots.toString() + "kt";
+        drawArrowRow(dc, _cy + 56, text, (knots == 0) ? null : bearing + 180.0);
+    }
+
+    private function drawPressure(dc as Graphics.Dc) as Void {
+        var qnh = getSeaLevelPressure();
+        if (qnh == null) {
+            drawArrowRow(dc, _cy + 71, "----", null);
+            return;
+        }
+        // QNH is always rounded down.
+        var text = (qnh / 100.0).toNumber().toString();
+
+        var trend = getPressureTrend();
+        var arrowDeg = null;
+        if (trend != null) {
+            arrowDeg = 90.0;
+            if (trend >= 1.0) { arrowDeg = (trend >= 3.0) ? 0.0 : 45.0; }
+            if (trend <= -1.0) { arrowDeg = (trend <= -3.0) ? 180.0 : 135.0; }
+        }
+        drawArrowRow(dc, _cy + 71, text, arrowDeg);
+    }
+
+    // In pascals.
+    private function getSeaLevelPressure() as Lang.Numeric or Null {
+        var info = Activity.getActivityInfo();
+        if (info != null && info.meanSeaLevelPressure != null) {
+            return info.meanSeaLevelPressure;
+        }
+        try {
+            var id = new Complications.Id(Complications.COMPLICATION_TYPE_SEA_LEVEL_PRESSURE);
+            var value = Complications.getComplication(id).value;
+            if (value instanceof Lang.Number || value instanceof Lang.Float) { return value; }
+        } catch (e) {
+            // The complication is not available on this firmware.
+        }
+        return null;
+    }
+
+    // hPa change over about 3 hours. The history is measured at the watch, so
+    // changes too big for weather are treated as a change of altitude.
+    private function getPressureTrend() as Lang.Float or Null {
+        var period = new Time.Duration(TREND_WINDOW_SEC);
+        var newest = firstValidPressure(period, SensorHistory.ORDER_NEWEST_FIRST);
+        var oldest = firstValidPressure(period, SensorHistory.ORDER_OLDEST_FIRST);
+        if (newest == null || oldest == null) { return null; }
+        if (newest.when.value() - oldest.when.value() < TREND_WINDOW_SEC / 2) { return null; }
+        var delta = (newest.data - oldest.data) / 100.0;
+        if (delta > 10.0 || delta < -10.0) { return null; }
+        return delta;
+    }
+
+    private function firstValidPressure(
+        period as Time.Duration,
+        order as SensorHistory.Order
+    ) as SensorHistory.SensorSample or Null {
+        var iter = SensorHistory.getPressureHistory({:period => period, :order => order});
+        for (var i = 0; i < 10; i++) {
+            var sample = iter.next();
+            if (sample == null) { return null; }
+            if (sample.data != null) { return sample; }
+        }
+        return null;
+    }
+
+    // Centered text with an optional arrow on its left; 0 degrees points up.
+    private function drawArrowRow(
+        dc as Graphics.Dc,
+        y as Lang.Number,
+        text as Lang.String,
+        arrowDeg as Lang.Float or Null
+    ) as Void {
+        var arrowW = (arrowDeg != null) ? 14 : 0;
+        var x = _cx - (dc.getTextWidthInPixels(text, Graphics.FONT_XTINY) + arrowW) / 2;
+        dc.setColor(Graphics.COLOR_WHITE, Graphics.COLOR_TRANSPARENT);
+        dc.drawText(
+            x + arrowW, y,
+            Graphics.FONT_XTINY,
+            text,
+            Graphics.TEXT_JUSTIFY_LEFT | Graphics.TEXT_JUSTIFY_VCENTER
+        );
+        if (arrowDeg == null) { return; }
+
+        var a = arrowDeg * Math.PI / 180.0;
+        var s = Math.sin(a);
+        var c = Math.cos(a);
+        var ax = x + 5;
+        dc.setAntiAlias(true);
+        dc.setColor(0xAAAAAA, Graphics.COLOR_TRANSPARENT);
+        dc.setPenWidth(2);
+        dc.drawLine(ax - s * 5, y + c * 5, ax + s * 2, y - c * 2);
+        dc.fillPolygon([
+            [ax + s * 6, y - c * 6],
+            [ax + c * 4, y + s * 4],
+            [ax - c * 4, y - s * 4]
+        ]);
+        dc.setPenWidth(1);
+        dc.setAntiAlias(false);
+    }
+
+    private function drawArcSegment(
         dc as Graphics.Dc,
         startClockDeg as Lang.Float,
         endClockDeg as Lang.Float,
@@ -785,18 +884,6 @@ class AnalogView extends WatchUi.WatchFace {
             }
         }
         return _sunLocation;
-    }
-
-    private function getIntensityMinutes() as Lang.Array {
-        var info = ActivityMonitor.getInfo();
-        if (info == null) { return [null, null]; }
-        var current = null;
-        if (info.activeMinutesWeek != null) {
-            current = info.activeMinutesWeek.total;
-        }
-        var goal = (info.activeMinutesWeekGoal != null && info.activeMinutesWeekGoal > 0)
-            ? info.activeMinutesWeekGoal : 150;
-        return [current, goal];
     }
 
     private function drawDateBlock(
