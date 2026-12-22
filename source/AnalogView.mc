@@ -62,6 +62,8 @@ class AnalogView extends WatchUi.WatchFace {
     private const SEG_DIGITS = [0x3F, 0x06, 0x5B, 0x4F, 0x66, 0x6D, 0x7D, 0x07, 0x7F, 0x6F];
     private const SUN_ARC_R = 102;
     private const SUN_ARC_PEN = 4;
+    private const SUN_ACTIVE_SHARE = 0.7;
+    private const SUN_MARKER_HALF = 6;
     private const SUN_ARC_START = 228.75;
     private const SUN_ARC_SPAN = 55.0;
     private const SUN_ARC_GAP = 3.0;
@@ -630,10 +632,13 @@ class AnalogView extends WatchUi.WatchFace {
         dc.drawLine(x1, y1, x2, y2);
     }
 
-    // 24h linear scale, midnight to midnight clockwise: night / day / night,
-    // with a white marker at the current time.
+    // Midnight to midnight clockwise: night / day / night, with a white marker at
+    // the current time. The zone we are in now is stretched to SUN_ACTIVE_SHARE
+    // of the arc, so the scale is linear only within each zone.
     private function drawSunIndicator(dc as Graphics.Dc, clockTime as System.ClockTime) as Void {
         var nowHour = clockTime.hour + clockTime.min / 60.0;
+        var arcEnd = SUN_ARC_START + SUN_ARC_SPAN;
+        var markerDeg = SUN_ARC_START + SUN_ARC_SPAN * nowHour / 24.0;
 
         dc.setPenWidth(SUN_ARC_PEN);
         if (updateSunTimes(clockTime)) {
@@ -645,24 +650,34 @@ class AnalogView extends WatchUi.WatchFace {
             var innerColor = dayFirst ? SUN_NIGHT_COLOR : SUN_DAY_COLOR;
             var half = SUN_ARC_GAP / 2.0;
 
-            drawSunSegment(dc, sunArcDeg(0.0), sunArcDeg(first) - half, outerColor);
-            drawSunSegment(dc, sunArcDeg(first) + half, sunArcDeg(second) - half, innerColor);
-            drawSunSegment(dc, sunArcDeg(second) + half, sunArcDeg(24.0), outerColor);
+            var inInner = nowHour >= first && nowHour < second;
+            var innerSpan = SUN_ARC_SPAN * (inInner ? SUN_ACTIVE_SHARE : 1.0 - SUN_ACTIVE_SHARE);
+            // Both outer pieces share one degrees-per-hour rate.
+            var outerRate = (SUN_ARC_SPAN - innerSpan) / (24.0 - (second - first));
+            var firstDeg = SUN_ARC_START + outerRate * first;
+            var secondDeg = firstDeg + innerSpan;
+
+            if (inInner) {
+                markerDeg = firstDeg + innerSpan * (nowHour - first) / (second - first);
+            } else if (nowHour < first) {
+                markerDeg = SUN_ARC_START + outerRate * nowHour;
+            } else {
+                markerDeg = secondDeg + outerRate * (nowHour - second);
+            }
+
+            drawSunSegment(dc, SUN_ARC_START, firstDeg - half, outerColor);
+            drawSunSegment(dc, firstDeg + half, secondDeg - half, innerColor);
+            drawSunSegment(dc, secondDeg + half, arcEnd, outerColor);
             drawNextSunEvent(dc, nowHour);
         } else {
-            drawSunSegment(dc, sunArcDeg(0.0), sunArcDeg(24.0), SUN_UNKNOWN_COLOR);
+            drawSunSegment(dc, SUN_ARC_START, arcEnd, SUN_UNKNOWN_COLOR);
         }
 
-        var markerDeg = sunArcDeg(nowHour);
         dc.setPenWidth(7);
-        drawRadialTickFromBase(dc, markerDeg, SUN_ARC_R - 6, 12, NIGHT_BG_COLOR);
+        drawRadialTickFromBase(dc, markerDeg, SUN_ARC_R - SUN_MARKER_HALF, 2 * SUN_MARKER_HALF, NIGHT_BG_COLOR);
         dc.setPenWidth(3);
-        drawRadialTickFromBase(dc, markerDeg, SUN_ARC_R - 6, 12, Graphics.COLOR_WHITE);
+        drawRadialTickFromBase(dc, markerDeg, SUN_ARC_R - SUN_MARKER_HALF, 2 * SUN_MARKER_HALF, Graphics.COLOR_WHITE);
         dc.setPenWidth(1);
-    }
-
-    private function sunArcDeg(hour as Lang.Float) as Lang.Float {
-        return SUN_ARC_START + SUN_ARC_SPAN * hour / 24.0;
     }
 
     private function drawSunSegment(
